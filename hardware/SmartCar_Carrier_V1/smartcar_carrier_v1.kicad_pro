@@ -1,0 +1,48 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.15,
+        "copper_line_width": 0.3
+      },
+      "rules": {
+        "min_clearance": 0.2,
+        "min_track_width": 0.2,
+        "min_via_diameter": 0.5,
+        "min_via_annular_width": 0.125
+      }
+    }
+  },
+  "meta": {
+    "filename": "smartcar_carrier_v1.kicad_pro",
+    "version": 1
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.3,
+        "via_diameter": 0.62,
+        "via_drill": 0.3
+      },
+      {
+        "name": "Power",
+        "clearance": 0.3,
+        "track_width": 0.85,
+        "via_diameter": 0.85,
+        "via_drill": 0.42
+      }
+    ]
+  },
+  "schematic": {
+    "legacy_lib_dir": "",
+    "legacy_lib_list": []
+  },
+  "sheets": [
+    [
+      "c1807d28-37e7-52d1-97aa-2c96f57a00a5",
+      "Root"
+    ]
+  ]
+}

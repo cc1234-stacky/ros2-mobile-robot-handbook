@@ -1,0 +1,25 @@
+serial_bridge_node:
+  ros__parameters:
+    serial_port: "/dev/ttyUSB0"
+    baudrate: 115200
+
+vision_lane_detector:
+  ros__parameters:
+    camera_device_id: 0
+    frame_width: 640
+    frame_height: 480
+    roi_top_ratio: 0.60
+    dark_luma_threshold: 85
+
+pid_track_avoid_node:
+  ros__parameters:
+    base_speed_mps: 0.25
+    max_angular_radps: 1.20
+    kp: 0.45
+    ki: 0.00
+    kd: 0.12
+    slowdown_distance_m: 0.50
+    safe_stop_distance_m: 0.18
+    median_window_size: 5
+    vision_fusion_weight: 0.35
+    vision_min_confidence: 0.60

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""
+ROS 2 Mobile Robot Multimodal Control Node
+(Vision Look-Ahead + 4-Ch IR Array PID Line-Tracking & Two-Stage Obstacle Avoidance).
+
+Supports two execution modes:
+1. Standard ROS 2 Node Mode (requires rclpy):
+   python3 src/pid_track_avoid_node.py --ros-args --params-file config/robot_params.yaml
+2. Standalone Self-Test Verification Mode (zero ROS 2 dependency):
+   python3 src/pid_track_avoid_node.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from dataclasses import dataclass
+from statistics import median
+import sys
+from typing import Deque, Tuple
+
+
+@dataclass
+class ControllerParams:
+    """Configuration parameters for PID tracking, vision fusion, and safety speed envelope."""
+
+    base_speed_mps: float = 0.25
+    max_angular_radps: float = 1.20
+    kp: float = 0.45
+    ki: float = 0.00
+    kd: float = 0.12
+    slowdown_distance_m: float = 0.50
+    safe_stop_distance_m: float = 0.18
+    median_window_size: int = 5
+    min_valid_range_m: float = 0.02
+    max_valid_range_m: float = 4.00
+    vision_fusion_weight: float = 0.35
+    vision_min_confidence: float = 0.60
+    vision_scale_to_ir: float = 3.0
+
+
+class TrackAvoidController:
+    """Hardware-agnostic closed-loop PID tracker with vision look-ahead fusion & ultrasonic safety."""
+
+    # Bit weights from left-outer (bit3) to right-outer (bit0).
+    # Negative error -> line is on the left; Positive error -> line is on the right.
+    SENSOR_WEIGHTS = (
+        (0b1000, -3.0),
+        (0b0100, -1.0),
+        (0b0010, +1.0),
+        (0b0001, +3.0),
+    )
+
+    def __init__(self, params: ControllerParams) -> None:
+        self.params = params
+        self._range_window: Deque[float] = deque(maxlen=max(1, params.median_window_size))
+        self._integral_error: float = 0.0
+        self._prev_error: float = 0.0
+        self._last_valid_error: float = 0.0
+
+    def reset_state(self) -> None:
+        """Reset filter window and PID internal states."""
+        self._range_window.clear()
+        self._integral_error = 0.0
+        self._prev_error = 0.0
+        self._last_valid_error = 0.0
+
+    def update_range(self, raw_range_m: float) -> float:
+        """Push a new ultrasonic sample (meters) and return the median-filtered distance."""
+        if self.params.min_valid_range_m <= raw_range_m <= self.params.max_valid_range_m:
+            self._range_window.append(raw_range_m)
+        if not self._range_window:
+            return self.params.max_valid_range_m
+        return float(median(self._range_window))
+
+    def compute_line_error(self, line_mask: int) -> float:
+        """Decode 4-bit active-high black-line mask into lateral position error."""
+        active_weights = [w for bit, w in self.SENSOR_WEIGHTS if (line_mask & bit)]
+        if not active_weights:
+            return self._last_valid_error
+        error = sum(active_weights) / len(active_weights)
+        self._last_valid_error = error
+        return error
+
+    def fuse_lateral_error(
+        self,
+        line_mask: int,
+        vision_offset: float = 0.0,
+        vision_confidence: float = 0.0,
+    ) -> float:
+        """
+        Fuse IR lateral error with monocular vision look-ahead offset.
+        Automatically falls back to pure IR tracking when vision confidence is low.
+        """
+        ir_error = self.compute_line_error(line_mask)
+        if vision_confidence < self.params.vision_min_confidence:
+            return ir_error
+        w = max(0.0, min(1.0, self.params.vision_fusion_weight))
+        scaled_vision = vision_offset * self.params.vision_scale_to_ir
+        fused = (1.0 - w) * ir_error + w * scaled_vision
+        self._last_valid_error = fused
+        return fused
+
+    def compute_cmd_vel(
+        self,
+        line_mask: int,
+        filtered_distance_m: float,
+        dt: float = 0.05,
+        vision_offset: float = 0.0,
+        vision_confidence: float = 0.0,
+        vision_target_stop: bool = False,
+    ) -> Tuple[float, float]:
+        """
+        Compute (linear_x_mps, angular_z_radps) from IR mask, vision telemetry, and obstacle range.
+        Right-hand rule: positive angular.z turns left, negative turns right.
+        """
+        p = self.params
+        if filtered_distance_m <= p.safe_stop_distance_m or vision_target_stop:
+            return 0.0, 0.0
+
+        # Linear velocity envelope: cruise -> proportional slowdown -> stop
+        if filtered_distance_m >= p.slowdown_distance_m:
+            linear_x = p.base_speed_mps
+        else:
+            ratio = (filtered_distance_m - p.safe_stop_distance_m) / max(
+                1e-6, (p.slowdown_distance_m - p.safe_stop_distance_m)
+            )
+            linear_x = p.base_speed_mps * max(0.0, min(1.0, ratio))
+
+        # Discrete positional PID for yaw rate (with optional vision look-ahead fusion)
+        error = self.fuse_lateral_error(line_mask, vision_offset, vision_confidence)
+        self._integral_error += error * dt
+        derivative = (error - self._prev_error) / max(1e-6, dt)
+        self._prev_error = error
+
+        # Positive error means line is to the right -> steer right (negative angular.z)
+        raw_angular_z = -(
+            p.kp * error + p.ki * self._integral_error + p.kd * derivative
+        )
+        angular_z = max(-p.max_angular_radps, min(p.max_angular_radps, raw_angular_z))
+        if abs(angular_z) < 1e-9:
+            angular_z = 0.0
+        return linear_x, angular_z
+
+
+def run_self_test() -> int:
+    """Execute deterministic closed-loop verification cases documented in Quick Start."""
+    print("[SELF-TEST] Running 6 closed-loop verification scenarios...")
+    params = ControllerParams()
+    ctrl = TrackAvoidController(params)
+
+    # Case 1: Centered on track (0b0110 -> error 0.0), obstacle far away (1.20 m)
+    ctrl.reset_state()
+    dist1 = ctrl.update_range(1.20)
+    lin1, ang1 = ctrl.compute_cmd_vel(line_mask=0b0110, filtered_distance_m=dist1)
+    assert abs(lin1 - 0.250) < 1e-3 and abs(ang1 - 0.0) < 1e-3
+    print(
+        f"  [PASS] Case 1 (Centered Track, Clear Path)      -> "
+        f"linear.x = {lin1:.3f} m/s, angular.z = {ang1:+.3f} rad/s"
+    )
+
+    # Case 2: Steady right deviation (0b0010 -> error +1.0, derivative 0 on steady step)
+    ctrl.reset_state()
+    ctrl._prev_error = 1.0
+    dist2 = ctrl.update_range(1.20)
+    lin2, ang2 = ctrl.compute_cmd_vel(line_mask=0b0010, filtered_distance_m=dist2)
+    assert abs(lin2 - 0.250) < 1e-3 and abs(ang2 - (-0.450)) < 1e-3
+    print(
+        f"  [PASS] Case 2 (Right Deviation, IR PID Steer)   -> "
+        f"linear.x = {lin2:.3f} m/s, angular.z = {ang2:+.3f} rad/s"
+    )
+
+    # Case 3: Obstacle inside slowdown zone (0.35 m between 0.18 m and 0.50 m)
+    ctrl.reset_state()
+    dist3 = ctrl.update_range(0.35)
+    lin3, ang3 = ctrl.compute_cmd_vel(line_mask=0b0110, filtered_distance_m=dist3)
+    assert 0.10 < lin3 < 0.20 and abs(ang3) < 1e-3
+    print(
+        f"  [PASS] Case 3 (Obstacle at 0.35m, Slowdown)     -> "
+        f"linear.x = {lin3:.3f} m/s, angular.z = {ang3:+.3f} rad/s"
+    )
+
+    # Case 4: Obstacle inside emergency stop threshold (0.12 m <= 0.18 m)
+    ctrl.reset_state()
+    dist4 = ctrl.update_range(0.12)
+    lin4, ang4 = ctrl.compute_cmd_vel(line_mask=0b0010, filtered_distance_m=dist4)
+    assert lin4 == 0.0 and ang4 == 0.0
+    print(
+        f"  [PASS] Case 4 (Obstacle at 0.12m, E-Stop)       -> "
+        f"linear.x = {lin4:.3f} m/s, angular.z = {ang4:+.3f} rad/s"
+    )
+
+    # Case 5: Vision look-ahead right curve fusion (IR centered 0b0110, vision offset +0.50, conf 0.95)
+    ctrl.reset_state()
+    expected_err5 = 0.35 * (0.50 * 3.0)
+    ctrl._prev_error = expected_err5
+    dist5 = ctrl.update_range(1.20)
+    lin5, ang5 = ctrl.compute_cmd_vel(
+        line_mask=0b0110,
+        filtered_distance_m=dist5,
+        vision_offset=0.50,
+        vision_confidence=0.95,
+    )
+    assert abs(lin5 - 0.250) < 1e-3 and ang5 < -0.20
+    print(
+        f"  [PASS] Case 5 (Vision Look-Ahead Curve Fusion)  -> "
+        f"linear.x = {lin5:.3f} m/s, angular.z = {ang5:+.3f} rad/s"
+    )
+
+    # Case 6: Red stop target detected by vision camera -> immediate stop
+    ctrl.reset_state()
+    dist6 = ctrl.update_range(1.20)
+    lin6, ang6 = ctrl.compute_cmd_vel(
+        line_mask=0b0110,
+        filtered_distance_m=dist6,
+        vision_offset=0.0,
+        vision_confidence=0.95,
+        vision_target_stop=True,
+    )
+    assert lin6 == 0.0 and ang6 == 0.0
+    print(
+        f"  [PASS] Case 6 (Vision Red-Marker Stop Trigger)  -> "
+        f"linear.x = {lin6:.3f} m/s, angular.z = {ang6:+.3f} rad/s"
+    )
+
+    print("[SELF-TEST] All 6/6 verification scenarios passed successfully.")
+    return 0
+
+
+def run_ros2_node() -> None:
+    """Start the ROS 2 Humble node when executed in an environment with rclpy."""
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from geometry_msgs.msg import Twist, Vector3
+        from sensor_msgs.msg import Range
+        from std_msgs.msg import Bool, UInt8
+    except ImportError as exc:
+        sys.stderr.write(
+            "[ERROR] ROS 2 Python dependencies (rclpy) not found in current Python environment.\n"
+            "  -> Tip 1: Run 'source /opt/ros/humble/setup.bash' and deactivate Conda.\n"
+            "  -> Tip 2: Use 'python3 src/pid_track_avoid_node.py --self-test' for offline verification.\n"
+        )
+        raise SystemExit(1) from exc
+
+    class PidTrackAvoidRosNode(Node):
+        def __init__(self) -> None:
+            super().__init__("pid_track_avoid_node")
+            self.declare_parameter("base_speed_mps", 0.25)
+            self.declare_parameter("max_angular_radps", 1.20)
+            self.declare_parameter("kp", 0.45)
+            self.declare_parameter("ki", 0.00)
+            self.declare_parameter("kd", 0.12)
+            self.declare_parameter("slowdown_distance_m", 0.50)
+            self.declare_parameter("safe_stop_distance_m", 0.18)
+            self.declare_parameter("median_window_size", 5)
+            self.declare_parameter("vision_fusion_weight", 0.35)
+            self.declare_parameter("vision_min_confidence", 0.60)
+
+            params = ControllerParams(
+                base_speed_mps=float(self.get_parameter("base_speed_mps").value),
+                max_angular_radps=float(self.get_parameter("max_angular_radps").value),
+                kp=float(self.get_parameter("kp").value),
+                ki=float(self.get_parameter("ki").value),
+                kd=float(self.get_parameter("kd").value),
+                slowdown_distance_m=float(self.get_parameter("slowdown_distance_m").value),
+                safe_stop_distance_m=float(self.get_parameter("safe_stop_distance_m").value),
+                median_window_size=int(self.get_parameter("median_window_size").value),
+                vision_fusion_weight=float(self.get_parameter("vision_fusion_weight").value),
+                vision_min_confidence=float(self.get_parameter("vision_min_confidence").value),
+            )
+            self.controller = TrackAvoidController(params)
+            self.latest_distance_m: float = params.max_valid_range_m
+            self.latest_line_mask: int = 0b0110
+            self.latest_vision_offset: float = 0.0
+            self.latest_vision_conf: float = 0.0
+            self.latest_vision_target: bool = False
+
+            self.create_subscription(Range, "/ultrasonic/range", self._on_range, 10)
+            self.create_subscription(UInt8, "/ir/line_mask", self._on_line_mask, 10)
+            self.create_subscription(Vector3, "/vision/lane_offset", self._on_vision_offset, 10)
+            self.create_subscription(Bool, "/vision/target_flag", self._on_vision_target, 10)
+            self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+            self.create_timer(0.05, self._on_control_tick)
+            self.get_logger().info("pid_track_avoid_node initialized (IR + Vision + Ultrasonic fusion at 20 Hz).")
+
+        def _on_range(self, msg: Range) -> None:
+            self.latest_distance_m = self.controller.update_range(float(msg.range))
+
+        def _on_line_mask(self, msg: UInt8) -> None:
+            self.latest_line_mask = int(msg.data) & 0x0F
+
+        def _on_vision_offset(self, msg: Vector3) -> None:
+            self.latest_vision_offset = float(msg.x)
+            self.latest_vision_conf = float(msg.y)
+
+        def _on_vision_target(self, msg: Bool) -> None:
+            self.latest_vision_target = bool(msg.data)
+
+        def _on_control_tick(self) -> None:
+            lin_x, ang_z = self.controller.compute_cmd_vel(
+                self.latest_line_mask,
+                self.latest_distance_m,
+                dt=0.05,
+                vision_offset=self.latest_vision_offset,
+                vision_confidence=self.latest_vision_conf,
+                vision_target_stop=self.latest_vision_target,
+            )
+            twist = Twist()
+            twist.linear.x = float(lin_x)
+            twist.angular.z = float(ang_z)
+            self.cmd_pub.publish(twist)
+
+    rclpy.init()
+    node = PidTrackAvoidRosNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="ROS 2 Mobile Robot Multimodal PID Line-Tracking & Obstacle Avoidance Node"
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run standalone closed-loop verification scenarios without ROS 2 installed",
+    )
+    args, _ = parser.parse_known_args()
+    if args.self_test:
+        return run_self_test()
+    run_ros2_node()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

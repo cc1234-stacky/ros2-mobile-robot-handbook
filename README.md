@@ -1,0 +1,280 @@
+# 智能循迹与多传感器避障小车全栈工程（自研双面 PCB + 视觉感知 + Linux / ROS 2 闭环控制）
+
+[![SmartCar CI](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml/badge.svg)](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml)
+[![ROS / ROS 2](https://img.shields.io/badge/ROS-Humble_%2F_Noetic-22314E?logo=ros&logoColor=white)](https://docs.ros.org/)
+[![Ubuntu Linux](https://img.shields.io/badge/Linux-Ubuntu_22.04-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![OpenCV Vision](https://img.shields.io/badge/Vision-OpenCV_%2F_Python-5C3EE8?logo=opencv&logoColor=white)](./docs/06-vision-perception-guide.md)
+[![Custom PCB](https://img.shields.io/badge/Hardware-Self--Designed_2--Layer_PCB_(0--DRC)-00979D)](./hardware/SmartCar_Carrier_V1/)
+[![3D CAD Assembly](https://img.shields.io/badge/Mechanical-19--Part_STEP_%2B_URDF_(0--Clash)-1F6FEB)](./docs/07-mechanical-brackets-and-3d-printing.md)
+[![CSDN Blog](https://img.shields.io/badge/CSDN-硬件调试长文-FC5531)](https://blog.csdn.net/husshhssh/article/details/172630502)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+**语言 / Language**: **简体中文** | [English Developer Guide](./README_EN.md) | [CSDN 配套硬件调试长文](https://blog.csdn.net/husshhssh/article/details/172630502)
+
+---
+
+## 1. 项目概述
+
+本仓库为**智能循迹、单目视觉感知与三维空间建模移动小车**的完整全栈开源工程与产品级技术手册，打通了从 **自研双面主控 PCB 载板设计（原理图 + 0-DRC 双面 PCB + BOM + 电源热耗/Bring-Up 验收）** → **整车 19 件套 0-干涉 3D 总成、3 套免支撑 3D 打印支架、ISO A3 2D 工程图纸（`.DXF`）与 ROS 2 URDF** → **自主编写下位机 C 固件（TB6612FNG 驱动 + 双向 XOR 串口协议 + 500 ms 看门狗）** → **USB 单目 OpenCV 巡线、红标识别与三维空间点云/体素重建（`.PLY`/`.STL`/`PointCloud2`）** → **Linux / ROS 2 `colcon` 功能包、2D 闭环物理仿真与 GitHub Actions CI** 的全链路闭环。
+
+### 闭环控制与多模态避障实时仿真演示（直接驱动真实 `TrackAvoidController` @ 20 Hz）
+
+![SmartCar Closed-Loop Mission Demo](./docs/assets/smartcar_closed_loop_demo.gif)
+
+- **紧弯实测量化对比（[`sim/closed_loop_sim.py`](./sim/closed_loop_sim.py)，采用 `robot_params.yaml` 默认参数与 1 帧 50 ms 串口延迟）**：在 `R_min = 0.26 m` S 弯赛道上，**视觉前瞻 + 红外融合**相对**纯红外 PID**将横向跟踪 RMSE 从 **`9.00 mm` 降至 `7.22 mm`（`-19.7%`）**、最大过弯超调量从 **`20.61 mm` 降至 `14.25 mm`（`-30.8%`）**；在强光干扰区平滑回退纯红外，并完整验证 5 帧中值滤波剔除 5 cm 超声毛刺、障碍减速/急停与红标停车。
+
+<details>
+<summary><b>点击展开查看 4 联工程量化对比曲线（轨迹对比 / 横向误差 / 超声中值滤波 / 强光回退）</b></summary>
+
+![Closed-Loop Control Benchmark](./docs/assets/pid_vision_closed_loop_benchmark.png)
+
+</details>
+
+### 单目视觉三维空间建模与稠密点云重建（[`src/vision_3d_mapper_node.py`](./src/vision_3d_mapper_node.py)）
+
+利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS + HC-SR04 在线绝对尺度锚定）** 双后端，将现实环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素，含噪三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**）及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
+
+![Visual 3D Spatial Reconstruction](./docs/assets/visual_3d_spatial_reconstruction.png)
+
+---
+
+## 2. 自研双面 PCB 载板展示（`SmartCar Carrier V1.0`）
+
+为解决早期洞洞板/杜邦线跑车震动松脱、电机起步瞬态压降复位及排针盲插反接问题，本项目自主设计了 **`100 mm × 70 mm` 双面主控与传感集成载板**（严格通过几何铜皮 DRC 检查：**33 器件、110 焊盘、28/28 网络 100% 连通、0 短路、0 间距违例**），并提供**嘉立创 EDA 专业版一键导入工程包**与完整物料清单：
+
+- **嘉立创 EDA 专业版一键导入包**：[`hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip`](./hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip)（菜单 `文件 → 导入 → KiCad...` 直接导入可编辑原理图与双面 PCB）
+- **完整工程物料清单（24 项 / 37 件）**：[`hardware/BOM.csv`](./hardware/BOM.csv)
+
+| 绿油沉金成品板俯视预览 | 双面 PCB 2D 走线与分区铺铜预览（红顶 / 蓝底） |
+| :---: | :---: |
+| ![SmartCar Carrier V1.0 Top View](./hardware/SmartCar_Carrier_V1/preview_pcb_board_top.png) | ![SmartCar Carrier V1.0 2D Routing](./hardware/SmartCar_Carrier_V1/preview_pcb_2d.png) |
+
+<details>
+<summary><b>点击展开查看完整电路原理图预览（SmartCar Carrier V1.0 Schematic）</b></summary>
+
+![SmartCar Carrier V1.0 Schematic](./hardware/SmartCar_Carrier_V1/preview_schematic.png)
+
+</details>
+
+### 载板核心硬件特性
+
+1. **左区（电源与电机动力区 `7.4V / PGND`）**：`J1` 2S 电池端子 → `SW1` 总开关 → `D1 (SS34)` 防反接 → `C1 (1000 μF / 16V)` 防欠压缓冲电解电容 → `U1 (LM7805)` 稳压 `5V` + `U3 (TB6612FNG)` 双路 H 桥驱动；底层动力地 `PGND` 与逻辑地 `GND` 分区分铜，通过 **`R0 (0 Ω 1206)` 单点共地桥接**。
+2. **中区（主控核心区 `5V / GND`）**：`U2` Arduino Nano / ATmega328P 双排插座 + 就近 `100 nF` 去耦电容与电源状态指示灯，引脚与固件 `sensor_serial_bridge.ino` 1:1 严格一致。
+3. **右区（防呆传感、驱动与 DFT 测试区）**：`J6`（UART）、`J5`（四路红外）、`J4`（HC-SR04 超声）、`BZ1` 无源蜂鸣器经 `Q1 (S8050)` 三极管 + `D2 (1N4148)` 续流保护驱动；底边预留 `TP1 ~ TP5`（`+7.4V / +5V / GND / US_ECHO / UART_TX`）示波器/万用表测试焊盘与 4 个 M3 安装孔。
+
+---
+
+## 2.5 3D 可打印机械支架套件（`mechanical/`，OpenCASCADE B-Rep 0-DFM 校验）
+
+为配合自研载板实现光学遮光、声学仰角标定与视觉俯仰前瞻的可靠装配，本项目使用开源参数化 CAD 引擎 **Build123d (OpenCASCADE)** 建模了 **3 套免支撑 3D 可打印结构支架**（均通过 `gemcad_check_step` FDM DFM 检查：**最小壁厚 `≥ 2.0 mm`、超 `45°` 悬垂 `< 1.9%`、0 尖锐薄边、100% 水密流形**），完整尺寸与切片参数详见 [07. 3D 可打印机械结构支架设计与制造规范](./docs/07-mechanical-brackets-and-3d-printing.md)：
+
+| 四路红外遮光防串扰护罩 (`94.8×22.8×14.6 mm`) | HC-SR04 `+4°` 上仰支架 (`62.0×22.1×30.2 mm`) | USB 摄像头 `25°` 俯仰支架 (`64.0×34.0×51.5 mm`) |
+| :---: | :---: | :---: |
+| ![IR Shroud](./mechanical/ir_4ch_light_shroud_views.png) | ![Ultrasonic Mount](./mechanical/ultrasonic_4deg_mount_views.png) | ![Camera Mount](./mechanical/camera_25deg_pitch_mount_views.png) |
+| [STEP](./mechanical/ir_4ch_light_shroud.step) · [STL](./mechanical/ir_4ch_light_shroud.stl) · [Script](./mechanical/scripts/build_ir_shroud.py) | [STEP](./mechanical/ultrasonic_4deg_mount.step) · [STL](./mechanical/ultrasonic_4deg_mount.stl) · [Script](./mechanical/scripts/build_ultrasonic_mount.py) | [STEP](./mechanical/camera_25deg_pitch_mount.step) · [STL](./mechanical/camera_25deg_pitch_mount.stl) · [Script](./mechanical/scripts/build_camera_mount.py) |
+
+> **三件套合版预览 STEP**（同铺热床 `Z=0`，总实体体积 `39.85 cm³`）：[`mechanical/smartcar_brackets_kit_plate.step`](./mechanical/smartcar_brackets_kit_plate.step)
+
+### 整车 19 件套 3D 装配总成（0 干涉审计）与 ROS 2 `URDF`
+
+将双层车架、铜柱、电机轮系、2S 电池、自研 PCB 与上述 3 套支架按真实物理坐标完成全装配（[`smartcar_full_assembly.step`](./mechanical/smartcar_full_assembly.step)，OpenCASCADE 实测 **`171/171` 对 0 碰撞干涉、22 处面接触、0 悬浮散件**），并 1:1 映射为标准 ROS 2 REP-103 模型 **[`urdf/smartcar.urdf`](./urdf/smartcar.urdf)**：
+
+| 整车 19 件套四视图 (`180×171×163.5 mm`) | XZ 中心纵剖视图（内部电池/PCB/视线裕量审计） |
+| :---: | :---: |
+| ![SmartCar Full Assembly](./mechanical/smartcar_full_assembly_views.png) | ![SmartCar XZ Cross-Section](./mechanical/smartcar_full_assembly_section_views.png) |
+
+<details>
+<summary><b>点击展开查看 ISO A3 标准 2D 机械工程三视图与公差图纸（.DXF 可编辑）</b></summary>
+
+- **AutoCAD / QCAD 2D 工程图源文件**：[`mechanical/drawings/smartcar_brackets_engineering_drawing.dxf`](./mechanical/drawings/smartcar_brackets_engineering_drawing.dxf)（`Scale 1:1`, `ISO 2768-m / FDM ±0.20 mm`）
+
+![SmartCar 2D Engineering Drawing](./mechanical/drawings/smartcar_brackets_engineering_drawing.png)
+
+</details>
+
+---
+
+## 3. 系统分层架构
+
+```mermaid
+flowchart LR
+    subgraph CustomPCB["自研双面 PCB 载板与自主 C 固件 (SmartCar Carrier V1.0)"]
+        IR["四路光电反射红外阵列 (J5)\n(贴地黑线零延迟兜底)"]
+        US["HC-SR04 超声波传感器 (J4)\n(ToF 前方障碍物测距)"]
+        MCU["载板主控 MCU (U2)\n(20Hz 非阻塞采集 + 500ms 看门狗)"]
+        BEEP["无源蜂鸣器 (BZ1 + Q1/D2)\n(600Hz 预警 / 2kHz 急停)"]
+        DRV["TB6612FNG 电机驱动 (U3)\n(7.4V 动力分区 + R0 单点共地)"]
+        IR -->|防呆端子 GPIO D4..D7| MCU
+        US -->|Trig D12 / Echo D13| MCU
+        MCU -->|PWM D8| BEEP
+        MCU -->|PWMA/B + AIN/BIN| DRV
+    end
+
+    subgraph Vision["视觉感知子系统 (USB Camera + OpenCV)"]
+        CAM["USB 单目摄像头\n(640x480 @ 30fps MJPG)"]
+        VNODE["vision_lane_detector\n(底部 ROI 巡线 + HSV 红标识别)"]
+        CAM -->|V4L2 视频流| VNODE
+    end
+
+    subgraph Host["上位机多模态融合与控制层 (Ubuntu Linux + ROS 2)"]
+        BRIDGE["serial_bridge_node\n($SENS 解析 / $VEL 编码)"]
+        CTRL["pid_track_avoid_node\n(视觉前瞻融合 + 中值滤波 + 三级避障)"]
+        BRIDGE -->|/ultrasonic/range\n/ir/line_mask| CTRL
+        VNODE -->|/vision/lane_offset\n/vision/target_flag| CTRL
+        CTRL -->|/cmd_vel Twist| BRIDGE
+    end
+
+    MCU <-->|"UART 串口 (115200 bps)\n$SENS / $VEL 双向 XOR 校验帧"| BRIDGE
+```
+
+---
+
+## 4. 5 分钟快速验证（Quick Start）
+
+### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
+
+仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（6 场景）、2D 视觉（4 场景）、双向串口协议（5 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（5 场景）共 **20 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
+
+```bash
+git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
+cd ros2-mobile-robot-handbook
+python3 tests/run_all_verification.py
+```
+
+**预期终端输出摘要**：
+
+```text
+=== [1/6 Multimodal PID & Avoidance Control Self-Test] ===  -> PASS (6/6)
+=== [2/6 Monocular 2D Vision Perception Self-Test] ===      -> PASS (4/4)
+=== [3/6 UART $SENS / $VEL Protocol Self-Test] ===          -> PASS (5/5)
+=== [4/6 2D Differential-Drive Closed-Loop Simulation] ===  -> PASS (RMSE -19.7%, Peak -30.8%)
+=== [5/6 Monocular Visual 3D Spatial Mapping Self-Test] === -> PASS (5/5, 3D RMSE 4.99 mm)
+=== [6/6 PCB, 3D/2D CAD, Visual 3D Map, ROS 2 URDF/Pkg, BOM & Docs Audit] ===
+  [PASS] All 58 required project artifacts verified.
+  [PASS] All 5 ISO-10303-21 STEP solids + 2D DXF blueprint + 3D PLY/STL map verified.
+  [PASS] ROS 2 URDF verified: 12 links, 11 joints (REP-103).
+  [PASS] ROS 2 package.xml (format 3) & BOM.csv verified: 24 line items, 37 total parts.
+============================================================
+[ALL CHECKS PASSED] 6/6 verification suites succeeded (20 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
+```
+
+### 步骤 2：在 Ubuntu + ROS 2 Humble 上编译安装或一键拉起全栈节点
+
+```bash
+# 方式 A：标准 ROS 2 colcon 工作空间编译安装（含 smartcar_bringup 节点与 URDF）
+mkdir -p ~/smartcar_ws/src && ln -s $(pwd) ~/smartcar_ws/src/smartcar_bringup
+cd ~/smartcar_ws && colcon build --symlink-install --packages-select smartcar_bringup
+source install/setup.bash
+
+# 方式 B：直接通过 Launch 文件拉起三节点全栈
+pip install -r requirements.txt
+source /opt/ros/humble/setup.bash
+ros2 launch launch/smartcar_full_stack.launch.py
+```
+
+---
+
+## 5. 核心通信接口速览
+
+| 层级 | 接口 / 帧名称 | 数据格式 / 消息类型 | 方向 | 说明 |
+| :--- | :--- | :--- | :---: | :--- |
+| **自研板串口** | `$SENS` 遥测帧 | `$SENS,<dist_cm>,<ir_mask>,<xor_hex>\n` | MCU → Host | `115200 bps`，`20 Hz` 周期发送测距与四路循迹位 |
+| **自研板串口** | `$VEL` 速度指令帧 | `$VEL,<lin_x>,<ang_z>,<xor_hex>\n` | Host → MCU | 下发差速指令；超过 `500 ms` 未收到合法帧触发看门狗刹停 |
+| **ROS 话题** | `/vision/lane_offset` | `geometry_msgs/msg/Vector3` | Pub / Sub | `x` 为归一化视觉横向偏差 `[-1.0, +1.0]`，`y` 为置信度 `[0.0, 1.0]` |
+| **ROS 话题** | `/vision/target_flag` | `std_msgs/msg/Bool` | Pub / Sub | 视觉 ROI 内检测到红色停车/目标标志物标志位 |
+| **ROS 话题** | `/mapping/pointcloud` | `sensor_msgs/msg/PointCloud2` | Pub / Sub | 单目视觉实时重建的 3D 彩色空间体素点云（`odom` 坐标系，RViz2 可视化） |
+| **ROS 话题** | `/ultrasonic/range` | `sensor_msgs/msg/Range` | Pub / Sub | 前方障碍物距离（单位：`m`，内部含 5 帧中值滤波） |
+| **ROS 话题** | `/ir/line_mask` | `std_msgs/msg/UInt8` | Pub / Sub | 四路红外循迹状态位掩码（`bit3~bit0` 对应左外至右外探头） |
+| **ROS 话题** | `/cmd_vel` | `geometry_msgs/msg/Twist` | Pub / Sub | 底盘线速度 `linear.x` (m/s) 与转向角速度 `angular.z` (rad/s) |
+
+---
+
+## 6. 技术文档分册导航
+
+| 章节 | 文档链接 | 适用场景与核心内容 |
+| :---: | :--- | :--- |
+| **01** | [自研 PCB 载板设计、接线规范与传感器标定手册](./docs/01-hardware-wiring-and-calibration.md) | `SmartCar Carrier V1.0` 原理图/双面 PCB/防呆规范、BOM 索引、引脚映射表与上电前安全清单 |
+| **02** | [下位机自主固件设计与双向串口通信协议规范](./docs/02-serial-protocol-and-firmware.md) | 20 Hz 非阻塞超声采样、TB6612FNG 差速驱动、`$SENS`/`$VEL` 异或校验帧与 `500 ms` 看门狗保护 |
+| **03** | [上位机 ROS 多模态融合控制接口与 PID 整定指南](./docs/03-ros-pid-control-api-reference.md) | 视觉与红外融合加权方程、置信度自动回退机制、YAML 参数表与现场 PID 调参三步法 |
+| **04** | [小车真机与视觉联调常见故障排查手册 (Troubleshooting)](./docs/04-troubleshooting-and-faq.md) | 汇总串口权限、强光红外/视觉过曝、超声跳变、电机欠压复位、USB 摄像头卡顿等 8 类高频故障排障 |
+| **05** | [具身智能拓展学习笔记：RL / ACT / VLA 与 LeRobot 仿真验证](./docs/05-embodied-ai-vla-lerobot-notes.md) | 对比经典 PID、强化学习运控、ACT 模仿学习与 VLA 架构分工，提供 Ubuntu 下 LeRobot 隔离部署指南 |
+| **06** | [视觉感知系统开发指南（OpenCV ROI 巡线与目标识别）](./docs/06-vision-perception-guide.md) | 摄像头安装倾角标定、OpenCV 图像处理流水线、HSV 红标识别、视觉-红外互补融合与自测验证 |
+| **07** | [3D 可打印机械结构支架、整车 19 件套总成与 URDF 规范](./docs/07-mechanical-brackets-and-3d-printing.md) | 3 套免支撑 FDM 支架的 Build123d 建模与 0-DFM 审计、整车 19 件套 0-干涉总成、剖视图及 ROS 2 URDF |
+| **08** | [电源树功耗热耗校核与单板 Bring-Up 调试验收规范](./docs/08-power-budget-and-bringup-report.md) | 2S 电源树功耗预算、LM7805 压差温升与 V2.0 演进分析、1000 μF 瞬态计算、4 阶段 Bring-Up 与复测闭环模板 |
+| **09** | [单目视觉三维空间建模与稠密点云/体素建图指南](./docs/09-visual-3d-spatial-mapping.md) | 针孔 `SE(3)` 外参反投影、双视图 ORB-SfM 三角化、ONNX 深度+超声尺度锚定、`.PLY`/`.STL`/RViz2 3D 建图 |
+
+---
+
+## 7. 完整仓库目录结构
+
+```text
+ros2-mobile-robot-handbook/
+├── README.md                                     # 中文主手册（含动态仿真 GIF、PCB 与整车 3D 展示）
+├── README_EN.md                                  # English Developer Guide（英文技术手册）
+├── .github/workflows/ci.yml                      # GitHub Actions 自动化 CI 测试流水线
+├── package.xml / setup.py / setup.cfg            # 标准 ROS 2 Humble colcon 功能包元数据
+├── smartcar_bringup/                             # colcon 安装入口包装模块
+├── urdf/
+│   └── smartcar.urdf                             # 1:1 对应 CAD 坐标的 ROS 2 REP-103 整车 URDF
+├── sim/
+│   └── closed_loop_sim.py                        # 2D 差速闭环物理仿真与 GIF/量化曲线生成脚本
+├── requirements.txt                              # Python 实时运行依赖（离线自检零外部依赖）
+├── config/
+│   └── robot_params.yaml                         # 串口、视觉、控制三节点统一 YAML 参数配置
+├── hardware/
+│   ├── BOM.csv                                   # 完整工程物料清单（24 项 / 37 件）
+│   ├── generate_smartcar_pcb.py                  # 参数化 KiCad 工程生成与严格几何 DRC 校验脚本
+│   └── SmartCar_Carrier_V1/
+│       ├── SmartCar_Carrier_V1_JLCEDA_Import.zip # 嘉立创 EDA 专业版一键导入工程包
+│       ├── smartcar_carrier_v1.kicad_pro         # KiCad 工程文件
+│       ├── smartcar_carrier_v1.kicad_sch         # 完整电路原理图
+│       ├── smartcar_carrier_v1.kicad_pcb         # 100x70mm 0-DRC 双面已布线 PCB
+│       ├── preview_schematic.png                 # 原理图高清渲染图
+│       ├── preview_pcb_2d.png                    # 双面 PCB 2D 走线与铺铜高清图
+│       └── preview_pcb_board_top.png             # 绿油沉金成品板俯视图
+├── mechanical/
+│   ├── smartcar_full_assembly.step               # 整车 19 件套 0-干涉 3D 装配总成实体
+│   ├── smartcar_full_assembly{_views,_section_views}.png # 整车四视图与 XZ 内部纵剖视图
+│   ├── drawings/                                 # ISO A3 1:1 标准 2D 工程图 (.DXF + 蓝图 PNG)
+│   ├── ir_4ch_light_shroud.{step,stl}            # 四路红外遮光防串扰护罩（0-DFM 免支撑）
+│   ├── ultrasonic_4deg_mount.{step,stl}          # HC-SR04 超声波 +4° 上仰支架（0-DFM 免支撑）
+│   ├── camera_25deg_pitch_mount.{step,stl}       # USB 单目摄像头 25° 俯仰支架（0-DFM 免支撑）
+│   ├── smartcar_brackets_kit_plate.step          # 三件套合版热床展示 STEP 实体
+│   ├── *_views.png                               # 三套结构件四视图高清渲染图
+│   └── scripts/                                  # Build123d 3D 建模与 ezdxf 2D 出图源代码
+├── mapping/
+│   ├── smartcar_3d_scene_map.ply                 # 视觉三维重建彩色点云（2,417 真实米制体素）
+│   └── smartcar_3d_voxel_map.stl                 # 三维体素重建网格模型（10,888 三角面片）
+├── firmware/
+│   └── sensor_serial_bridge/
+│       └── sensor_serial_bridge.ino              # 自主编写下位机 C 固件（TB6612FNG + 双向协议 + 看门狗）
+├── launch/
+│   └── smartcar_full_stack.launch.py             # ROS 2 Humble 三节点一键启动 Launch 文件
+├── src/
+│   ├── serial_bridge_node.py                     # UART $SENS/$VEL 双向校验桥接节点（含自检）
+│   ├── vision_lane_detector.py                   # OpenCV 单目巡线与红标识别节点（含自检）
+│   ├── vision_3d_mapper_node.py                  # 单目视觉三维空间重建与点云/体素建图节点（含自检）
+│   └── pid_track_avoid_node.py                   # 多模态融合 PID 循迹避障节点（含自检）
+├── tests/
+│   └── run_all_verification.py                   # 一键全量回归测试与硬件/BOM 完整性审计脚本
+└── docs/
+    ├── 01-hardware-wiring-and-calibration.md     # 自研双面 PCB 载板设计、接线与标定 SOP
+    ├── 02-serial-protocol-and-firmware.md        # 自主下位机固件与双向串口校验协议参考
+    ├── 03-ros-pid-control-api-reference.md       # ROS 融合控制接口定义与 PID 现场调参指南
+    ├── 04-troubleshooting-and-faq.md             # 软硬件与视觉联调 8 大高频异常排查手册
+    ├── 05-embodied-ai-vla-lerobot-notes.md       # 具身智能 RL/ACT/VLA 梳理与 LeRobot 仿真笔记
+    ├── 06-vision-perception-guide.md             # 单目视觉巡线、红标识别与置信度回退指南
+    ├── 07-mechanical-brackets-and-3d-printing.md # 3D 支架建模、整车 19 件套总成与 URDF 规范
+    ├── 08-power-budget-and-bringup-report.md     # 电源树功耗热耗校核与单板 Bring-Up 验收手册
+    ├── 09-visual-3d-spatial-mapping.md           # 单目视觉三维空间重建、点云/体素建图与 RViz2 指南
+    └── assets/                                   # 闭环仿真 GIF、量化对比曲线与三维建图渲染图
+```
+
+---
+
+## 8. 作者与配套资源
+
+- **作者**：c
+- **GitHub**：[@cc1234-stacky](https://github.com/cc1234-stacky)
+- **CSDN 硬件调试长文**：[智能循迹避障小车全流程技术文档：自研双面 PCB 载板、OpenCV 视觉感知与 Linux/ROS 闭环 PID 排障指南](https://blog.csdn.net/husshhssh/article/details/172630502)
+- **开源协议**：[MIT License](./LICENSE)

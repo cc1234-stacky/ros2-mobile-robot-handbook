@@ -1,0 +1,133 @@
+# Smart Mobile Robot Full-Stack Engineering Repo (Self-Designed 2-Layer PCB + OpenCV Vision + ROS 2)
+
+[![SmartCar CI](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml/badge.svg)](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml)
+[![ROS / ROS 2](https://img.shields.io/badge/ROS-Humble_%2F_Noetic-22314E?logo=ros&logoColor=white)](https://docs.ros.org/)
+[![Ubuntu Linux](https://img.shields.io/badge/Linux-Ubuntu_22.04-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![OpenCV Vision](https://img.shields.io/badge/Vision-OpenCV_%2F_Python-5C3EE8?logo=opencv&logoColor=white)](./docs/06-vision-perception-guide.md)
+[![Custom PCB](https://img.shields.io/badge/Hardware-Self--Designed_2--Layer_PCB_(0--DRC)-00979D)](./hardware/SmartCar_Carrier_V1/)
+[![3D CAD Assembly](https://img.shields.io/badge/Mechanical-19--Part_STEP_%2B_URDF_(0--Clash)-1F6FEB)](./docs/07-mechanical-brackets-and-3d-printing.md)
+[![CSDN Blog](https://img.shields.io/badge/CSDN-Technical_Blog-FC5531)](https://blog.csdn.net/husshhssh/article/details/172630502)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+**Language / 语言**: [简体中文](./README.md) | **English Developer Guide** | [CSDN Hardware Debugging Blog](https://blog.csdn.net/husshhssh/article/details/172630502)
+
+---
+
+## 1. Overview
+
+This repository delivers a **complete, end-to-end robotics engineering stack and SDK-grade developer handbook** for a differential-drive mobile robot:
+- **Self-Designed 2-Layer PCB (`SmartCar Carrier V1.0`, 100×70 mm)**: Strictly DRC-verified (0 shorts, 0 clearance violations, 28/28 nets routed) with partitioned `7.4V` motor / `5V` logic power, `0 Ω` star-ground bridge, `1000 μF` anti-brown-out buffer, poka-yoke silkscreen headers, DFT test points, full `BOM.csv`, 1-click JLCEDA Pro / KiCad import archive, plus power-tree thermal budget & 4-stage Bring-Up sign-off report.
+- **19-Part 0-Interference 3D Assembly, 3 FDM Brackets & ROS 2 URDF**: Build123d (OpenCASCADE) solid models exported as ISO-10303-21 `.STEP` + watertight `.STL` (**0 FDM DFM defects**, support-free printing) assembled into a verified **19-part full robot (`171/171` pairs 0 collisions, 22 surface contacts)** with a 1:1 REP-103 [`urdf/smartcar.urdf`](./urdf/smartcar.urdf).
+- **Custom Embedded C Firmware, Visual 3D Spatial Mapping & ROS 2 `colcon` Stack**: `TB6612FNG` PWM drive + `$SENS`/`$VEL` XOR UART frames + `500 ms` watchdog brake, paired with a `colcon build`-ready ROS 2 Humble package (`smartcar_bringup`), 2D closed-loop physics simulator, **monocular 3D spatial reconstruction (`src/vision_3d_mapper_node.py`: Ground IPM + Two-View ORB-SfM + ONNX depth anchored by HC-SR04 -> ROS 2 `PointCloud2` / `.PLY` / `.STL`)**, and live **GitHub Actions CI**.
+
+### Closed-Loop Multimodal Simulation Demo (Real `TrackAvoidController` @ 20 Hz)
+
+![SmartCar Closed-Loop Mission Demo](./docs/assets/smartcar_closed_loop_demo.gif)
+
+On a tight `R = 0.26 m` chicane (`config/robot_params.yaml` defaults + 50 ms UART latency), **Vision Look-Ahead + IR Fusion** cuts tracking RMSE from **`9.00 mm` to `7.22 mm` (`-19.7%`)** and peak overshoot from **`20.61 mm` to `14.25 mm` (`-30.8%`)** vs. pure IR PID, while seamlessly falling back to IR in sunlight glare, rejecting 5 cm sonar spikes via 5-frame median filtering, braking for obstacles, and stopping on red markers.
+
+<details>
+<summary><b>Click to expand 4-Panel Engineering Benchmark (Trajectory / Lateral Error / Sonar Filter / Glare Fallback)</b></summary>
+
+![Closed-Loop Control Benchmark](./docs/assets/pid_vision_closed_loop_benchmark.png)
+
+</details>
+
+### Monocular Visual 3D Spatial Mapping (`src/vision_3d_mapper_node.py`)
+
+Reconstructs metric 3D physical environments from the `-25°` onboard USB camera using URDF `SE(3)` extrinsics, Ground-Plane IPM + Two-View ORB-SfM triangulation (zero-weight CPU mode) or ONNX dense depth (`Depth Anything V2` / `MiDaS` anchored to metric meters via HC-SR04), exporting ROS 2 `/mapping/pointcloud`, colored **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)** (`2,417` voxels @ 2.5 cm, noisy 3D RMSE **`5.05 mm`**, scale err **`0.29%`**), and 3D voxel mesh **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**:
+
+![Visual 3D Spatial Reconstruction](./docs/assets/visual_3d_spatial_reconstruction.png)
+
+---
+
+## 2. Self-Designed 2-Layer PCB (`SmartCar Carrier V1.0`)
+
+- **JLCEDA Pro / KiCad Import Archive**: [`hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip`](./hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip)
+- **Complete Bill of Materials (24 line items / 37 parts)**: [`hardware/BOM.csv`](./hardware/BOM.csv)
+
+| Bare PCB Top View (Emerald Soldermask, ENIG Gold) | 2-Layer Routed CAD View (Red F.Cu / Blue B.Cu Split Pour) |
+| :---: | :---: |
+| ![SmartCar Carrier V1.0 Top View](./hardware/SmartCar_Carrier_V1/preview_pcb_board_top.png) | ![SmartCar Carrier V1.0 2D Routing](./hardware/SmartCar_Carrier_V1/preview_pcb_2d.png) |
+
+<details>
+<summary><b>Click to expand Full Schematic Preview (SmartCar Carrier V1.0)</b></summary>
+
+![SmartCar Carrier V1.0 Schematic](./hardware/SmartCar_Carrier_V1/preview_schematic.png)
+
+</details>
+
+---
+
+## 2.5 3D-Printable Mechanical Bracket Kit (`mechanical/`, OpenCASCADE 0-DFM Verified)
+
+| 4-Ch IR Anti-Glare Shroud (`94.8×22.8×14.6 mm`) | HC-SR04 `+4°` Mount (`62.0×22.1×30.2 mm`) | `25°` USB Camera Mount (`64.0×34.0×51.5 mm`) |
+| :---: | :---: | :---: |
+| ![IR Shroud](./mechanical/ir_4ch_light_shroud_views.png) | ![Ultrasonic Mount](./mechanical/ultrasonic_4deg_mount_views.png) | ![Camera Mount](./mechanical/camera_25deg_pitch_mount_views.png) |
+| [STEP](./mechanical/ir_4ch_light_shroud.step) · [STL](./mechanical/ir_4ch_light_shroud.stl) · [Script](./mechanical/scripts/build_ir_shroud.py) | [STEP](./mechanical/ultrasonic_4deg_mount.step) · [STL](./mechanical/ultrasonic_4deg_mount.stl) · [Script](./mechanical/scripts/build_ultrasonic_mount.py) | [STEP](./mechanical/camera_25deg_pitch_mount.step) · [STL](./mechanical/camera_25deg_pitch_mount.stl) · [Script](./mechanical/scripts/build_camera_mount.py) |
+
+Full metrology & FDM slicer settings: [07 - Mechanical Brackets, Full Assembly & URDF Guide](./docs/07-mechanical-brackets-and-3d-printing.md) | Combined build-plate preview: [`smartcar_brackets_kit_plate.step`](./mechanical/smartcar_brackets_kit_plate.step) | Full 19-part assembly: [`smartcar_full_assembly.step`](./mechanical/smartcar_full_assembly.step)
+
+| 19-Part Full Assembly (`180×171×163.5 mm`, 0 Collisions) | XZ Cross-Section (Internal Stack-Up & Line-of-Sight Audit) |
+| :---: | :---: |
+| ![SmartCar Full Assembly](./mechanical/smartcar_full_assembly_views.png) | ![SmartCar XZ Cross-Section](./mechanical/smartcar_full_assembly_section_views.png) |
+
+<details>
+<summary><b>Click to expand ISO A3 1:1 2D Mechanical Engineering Drawing (.DXF / ISO 2768-m)</b></summary>
+
+Editable CAD drawing: [`mechanical/drawings/smartcar_brackets_engineering_drawing.dxf`](./mechanical/drawings/smartcar_brackets_engineering_drawing.dxf)
+
+![SmartCar 2D Engineering Drawing](./mechanical/drawings/smartcar_brackets_engineering_drawing.png)
+
+</details>
+
+---
+
+## 3. Quick Start (5-Minute Verification)
+
+### Step 1: Clone & Run One-Command Automated Regression Verification (Zero Hardware Required)
+
+```bash
+git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
+cd ros2-mobile-robot-handbook
+python3 tests/run_all_verification.py
+```
+
+Verifies all **20/20 unit scenarios** (control, 2D vision, UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
+
+### Step 2: Build with `colcon` or Launch Full ROS 2 Stack on Ubuntu 22.04
+
+```bash
+# Option A: Standard ROS 2 colcon package build
+mkdir -p ~/smartcar_ws/src && ln -s $(pwd) ~/smartcar_ws/src/smartcar_bringup
+cd ~/smartcar_ws && colcon build --symlink-install --packages-select smartcar_bringup
+source install/setup.bash
+
+# Option B: Direct launch
+pip install -r requirements.txt
+source /opt/ros/humble/setup.bash
+ros2 launch launch/smartcar_full_stack.launch.py
+```
+
+---
+
+## 4. Documentation Index
+
+- **[01 - Custom PCB Design, Wiring & Sensor Calibration SOP](./docs/01-hardware-wiring-and-calibration.md)**
+- **[02 - Custom MCU Firmware & Bidirectional UART Protocol](./docs/02-serial-protocol-and-firmware.md)**
+- **[03 - ROS Multimodal Control API & PID Tuning Guide](./docs/03-ros-pid-control-api-reference.md)**
+- **[04 - Hardware, Vision & ROS 8-Case Troubleshooting Guide](./docs/04-troubleshooting-and-faq.md)**
+- **[05 - Embodied AI Study Notes: RL, ACT, VLA & LeRobot Verification](./docs/05-embodied-ai-vla-lerobot-notes.md)**
+- **[06 - Vision Perception System Guide (OpenCV ROI & Target Detection)](./docs/06-vision-perception-guide.md)**
+- **[07 - Parametric 3D-Printable Brackets, 19-Part Assembly & ROS 2 URDF](./docs/07-mechanical-brackets-and-3d-printing.md)**
+- **[08 - Power-Tree Thermal Budget & 4-Stage Hardware Bring-Up Report](./docs/08-power-budget-and-bringup-report.md)**
+- **[09 - Monocular Visual 3D Spatial Mapping & Dense Point-Cloud Reconstruction](./docs/09-visual-3d-spatial-mapping.md)**
+
+---
+
+## 5. Author & Links
+
+- **Author**: c
+- **GitHub**: [@cc1234-stacky](https://github.com/cc1234-stacky)
+- **CSDN Hardware Debugging Blog**: [Smart Mobile Robot Full Technical Guide & Troubleshooting](https://blog.csdn.net/husshhssh/article/details/172630502)
+- **License**: [MIT License](./LICENSE)

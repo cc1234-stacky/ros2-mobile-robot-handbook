@@ -1,0 +1,6 @@
+# Core runtime dependencies for live Ubuntu + ROS 2 deployment
+# (All --self-test verification modes and tests/run_all_verification.py work with Python stdlib only!)
+pyserial>=3.5
+opencv-python>=4.8.0
+numpy>=1.24.0
+PyYAML>=6.0
