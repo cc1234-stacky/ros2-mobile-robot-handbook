@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile all Python sources (catches syntax errors CI self-tests miss)
-        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py
+        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py tools/*.py
       - name: Parse YAML config and URDF/package XML
         run: |
           pip install pyyaml
@@ -68,3 +68,121 @@ jobs:
           source /opt/ros/humble/setup.bash
           mkdir -p /tmp/ws/src && ln -s "$GITHUB_WORKSPACE" /tmp/ws/src/smartcar_bringup
           cd /tmp/ws && colcon build --packages-select smartcar_bringup
+
+  pcb-generate:
+    name: PCB Generator Reproducibility + KiCad 8 DRC
+    # KiCad 8 PPA supports Ubuntu 24.04 (noble) but not Ubuntu 26.04 (ubuntu-latest).
+    # Pin the runner and install the PPA key from the repository so CI does not
+    # depend on add-apt-repository's Launchpad API / keyserver calls.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow and KiCad 8 CLI
+        run: |
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo gpg --dearmor -o /etc/apt/keyrings/kicad-8.gpg .github/kicad-8.0-releases-ppa.asc
+          sudo chmod 0644 /etc/apt/keyrings/kicad-8.gpg
+          echo 'deb [signed-by=/etc/apt/keyrings/kicad-8.gpg] https://ppa.launchpadcontent.net/kicad/kicad-8.0-releases/ubuntu noble main' | sudo tee /etc/apt/sources.list.d/kicad-8.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends kicad
+          kicad-cli version
+          /usr/bin/python3 -c "import pcbnew; print('pcbnew Python module:', pcbnew.Version())"
+          python3 -m pip install --quiet Pillow
+
+      - name: Regenerate PCB, verify reproducibility, ZIP and previews
+        run: |
+          SMARTCAR_PCB_OUT_DIR="$RUNNER_TEMP/pcb_out" python3 hardware/generate_smartcar_pcb.py
+          python3 - <<'PY'
+          import hashlib, os, pathlib, zipfile
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pcb_out"
+          committed = pathlib.Path("hardware/SmartCar_Carrier_V1")
+          names = (
+              "smartcar_carrier_v1.kicad_pro",
+              "smartcar_carrier_v1.kicad_sch",
+              "smartcar_carrier_v1.kicad_pcb",
+          )
+          def sha_norm(p):
+              data = pathlib.Path(p).read_bytes().replace(b"\r\n", b"\n")
+              return hashlib.sha256(data).hexdigest()
+          for name in names:
+              gen_sha, ref_sha = sha_norm(out / name), sha_norm(committed / name)
+              print(f"{name}: generated={gen_sha[:12]} committed={ref_sha[:12]}")
+              if gen_sha != ref_sha:
+                  raise SystemExit(f"reproducibility mismatch: {name}")
+          zpath = out / "SmartCar_Carrier_V1_JLCEDA_Import.zip"
+          with zipfile.ZipFile(zpath) as zf:
+              znames = sorted(zf.namelist())
+              if znames != sorted(names):
+                  raise SystemExit(f"unexpected ZIP members: {znames}")
+              for name in znames:
+                  zbytes = zf.read(name).replace(b"\r\n", b"\n")
+                  gbytes = (out / name).read_bytes().replace(b"\r\n", b"\n")
+                  if zbytes != gbytes:
+                      raise SystemExit(f"ZIP member differs from generated file: {name}")
+          for png in ("preview_schematic.png", "preview_pcb_2d.png", "preview_pcb_board_top.png"):
+              data = (out / png).read_bytes()
+              if len(data) < 1000 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                  raise SystemExit(f"invalid preview PNG: {png}")
+          print("PCB generator reproducibility, JLCEDA ZIP members and preview PNGs: PASS")
+          PY
+
+      - name: Refill B.Cu zones in a temp copy and run KiCad 8 DRC
+        run: |
+          mkdir -p "$RUNNER_TEMP/pcb_drc"
+          /usr/bin/python3 - "$RUNNER_TEMP/pcb_out/smartcar_carrier_v1.kicad_pcb" "$RUNNER_TEMP/pcb_drc/smartcar_carrier_v1.kicad_pcb" <<'PY'
+          import sys
+          import pcbnew
+          src, dst = sys.argv[1], sys.argv[2]
+          board = pcbnew.LoadBoard(src)
+          zones = board.Zones()
+          if len(zones) != 2:
+              raise SystemExit(f"expected 2 B.Cu zones (PGND/GND), got {len(zones)}")
+          ok = pcbnew.ZONE_FILLER(board).Fill(zones)
+          if not ok:
+              raise SystemExit("pcbnew zone fill failed")
+          board.Save(dst)
+          print(f"Refilled {len(zones)} zones into temp board: {dst}")
+          PY
+          cp "$RUNNER_TEMP/pcb_out/smartcar_carrier_v1.kicad_pro" "$RUNNER_TEMP/pcb_drc/smartcar_carrier_v1.kicad_pro"
+          kicad-cli pcb drc --format json -o "$RUNNER_TEMP/pcb_drc/drc.json" "$RUNNER_TEMP/pcb_drc/smartcar_carrier_v1.kicad_pcb"
+          python3 - <<'PY'
+          import collections, json, os, sys
+          report = os.path.join(os.environ["RUNNER_TEMP"], "pcb_drc", "drc.json")
+          with open(report, encoding="utf-8") as f:
+              data = json.load(f)
+          def is_error(item):
+              return str(item.get("severity", "")).lower() in ("error", "fatal")
+          violations = data.get("violations", [])
+          unconnected = data.get("unconnected_items", [])
+          parity = data.get("schematic_parity", [])
+          blocking = [v for v in violations if is_error(v)] + list(unconnected) + [v for v in parity if is_error(v)]
+          warnings = [v for v in violations if not is_error(v)] + [v for v in parity if not is_error(v)]
+          wtypes = collections.Counter(v.get("type", "unknown") for v in warnings)
+          print(f"KiCad DRC: errors={sum(1 for v in violations if is_error(v))}, "
+                f"unconnected={len(unconnected)}, warnings={len(warnings)} {dict(wtypes)}")
+          if blocking:
+              for item in blocking[:25]:
+                  details = [i.get("description") for i in item.get("items", [])]
+                  print(f"  - {item.get('severity')} {item.get('type')}: {item.get('description')} {details}")
+              sys.exit(1)
+          print("[PASS] KiCad 8 DRC (after zone refill): 0 errors / 0 unconnected items.")
+          PY
+
+      - name: Ensure generator did not modify tracked files
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "Generator/DRC steps modified tracked files unexpectedly."
+            exit 1
+          fi
+          echo "Tracked worktree clean."

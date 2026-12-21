@@ -18,7 +18,7 @@
 This repository delivers a **complete, end-to-end robotics engineering stack and SDK-grade developer handbook** for a differential-drive mobile robot:
 - **Self-Designed 2-Layer PCB (`SmartCar Carrier V1.0`, 100×70 mm)**: Strictly DRC-verified (0 shorts, 0 clearance violations, 28/28 nets routed) with partitioned `7.4V` motor / `5V` logic power, `0 Ω` star-ground bridge, `1000 μF` anti-brown-out buffer, poka-yoke silkscreen headers, DFT test points, full `BOM.csv`, 1-click JLCEDA Pro / KiCad import archive, plus power-tree thermal budget & 4-stage Bring-Up sign-off report.
 - **19-Part 0-Interference 3D Assembly, 3 FDM Brackets & ROS 2 URDF**: Build123d (OpenCASCADE) solid models exported as ISO-10303-21 `.STEP` + watertight `.STL` (**0 FDM DFM defects**, support-free printing) assembled into a verified **19-part full robot (`171/171` pairs 0 collisions, 22 surface contacts)** with a 1:1 REP-103 [`urdf/smartcar.urdf`](./urdf/smartcar.urdf).
-- **Custom Embedded C Firmware, Visual 3D Spatial Mapping & ROS 2 `colcon` Stack**: `TB6612FNG` PWM drive + `$SENS`/`$VEL` XOR UART frames + `500 ms` watchdog brake, paired with a `colcon build`-ready ROS 2 Humble package (`smartcar_bringup`), 2D closed-loop physics simulator, **monocular 3D spatial reconstruction (`src/vision_3d_mapper_node.py`: Ground IPM + Two-View ORB-SfM + ONNX depth anchored by HC-SR04 -> ROS 2 `PointCloud2` / `.PLY` / `.STL`)**, and live **GitHub Actions CI**.
+- **Custom Embedded C Firmware, Visual 3D Spatial Mapping & ROS 2 `colcon` Stack**: `TB6612FNG` PWM drive + `$SENS`/`$VEL` XOR UART frames + `500 ms` watchdog brake (with non-finite command rejection), paired with a `colcon build`-ready ROS 2 Humble package (`smartcar_bringup`), 2D closed-loop physics simulator, **monocular 3D spatial reconstruction (`src/vision_3d_mapper_node.py`: Ground IPM + Two-View ORB-SfM + ONNX dense relative depth with live ground-plane self-calibration -> ROS 2 `PointCloud2` / `.PLY` / `.STL`)**, and live **GitHub Actions CI** (including PCB generator reproducibility and KiCad 8 DRC after zone refill).
 
 ### Closed-Loop Multimodal Simulation Demo (Real `TrackAvoidController` @ 20 Hz)
 
@@ -45,6 +45,8 @@ Reconstructs metric 3D physical environments from the `-25°` onboard USB camera
 
 - **JLCEDA Pro / KiCad Import Archive**: [`hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip`](./hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip)
 - **Complete Bill of Materials (24 line items / 37 parts)**: [`hardware/BOM.csv`](./hardware/BOM.csv)
+
+> **KiCad 8 DRC reproducibility note**: The committed `.kicad_pcb` stores split-zone outlines and routing. CI's `pcb-generate` job regenerates the board in a temp dir, refills the two B.Cu zones via KiCad `pcbnew.ZONE_FILLER`, and runs `kicad-cli pcb drc` (0 errors / 0 unconnected; remaining warnings are footprint-library links and silkscreen). For manual KiCad checks, refill all zones (`B`) before running DRC.
 
 | Bare PCB Top View (Emerald Soldermask, ENIG Gold) | 2-Layer Routed CAD View (Red F.Cu / Blue B.Cu Split Pour) |
 | :---: | :---: |

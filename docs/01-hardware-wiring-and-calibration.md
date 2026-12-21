@@ -13,6 +13,8 @@
 - **嘉立创 EDA 专业版一键导入工程包**：[`hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip`](../hardware/SmartCar_Carrier_V1/SmartCar_Carrier_V1_JLCEDA_Import.zip)
 - **完整工程物料清单（BOM）**：[`hardware/BOM.csv`](../hardware/BOM.csv)
 
+> **KiCad 8 DRC 复现说明**：`.kicad_pcb` 仅保存敷铜边界与走线；在 KiCad 中手工验证前先按 `B` 重新填充所有覆铜，或在 CI `pcb-generate` job 中由 `pcbnew.ZONE_FILLER` 在临时副本铺铜后运行 `kicad-cli pcb drc`（0 error / 0 unconnected，仅余封装库链接与丝印 warning）。
+
 ![SmartCar Carrier V1.0 Schematic](../hardware/SmartCar_Carrier_V1/preview_schematic.png)
 ![SmartCar Carrier V1.0 2D Routing](../hardware/SmartCar_Carrier_V1/preview_pcb_2d.png)
 

@@ -378,7 +378,7 @@ class Visual3DMapper:
         Guards against:
           - resolution mismatch between incoming grid and calibrated intrinsics
           - zero / negative / non-finite depth predictions
-          - obstacles / outliers in the bottom band (MAD/relative inlier ratio)
+          - obstacles / outliers in the bottom band (relative inlier ratio)
           - sudden frame-to-frame scale jumps that would corrupt EMA and refresh TTL
         Returns updated EMA scale, or None when the frame is rejected.
         """

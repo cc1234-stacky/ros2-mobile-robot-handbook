@@ -175,6 +175,16 @@ void processHostVelFrame(const String &line) {
   String payload = line.substring(1, lastComma);
   String recvHex = line.substring(lastComma + 1);
   recvHex.trim();
+  if (recvHex.length() != 2) {
+    return; // Require exactly one hex byte for the XOR checksum
+  }
+  for (size_t i = 0; i < 2; ++i) {
+    char c = recvHex[i];
+    bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    if (!isHex) {
+      return;
+    }
+  }
   uint8_t expected = static_cast<uint8_t>(strtol(recvHex.c_str(), nullptr, 16));
   if (computeXorChecksum(payload) != expected) {
     return; // Reject EMI-corrupted command frame
@@ -187,6 +197,9 @@ void processHostVelFrame(const String &line) {
   }
   float linX = payload.substring(c1 + 1, c2).toFloat();
   float angZ = payload.substring(c2 + 1).toFloat();
+  if (!isfinite(linX) || !isfinite(angZ)) {
+    return; // Reject NaN/Inf without refreshing the 500 ms watchdog
+  }
   lastCmdRxMs = millis();
   if (estopLatched && (linX > 0.0f || (linX == 0.0f && angZ != 0.0f))) {
     return;  // Latched e-stop: forward / in-place turn refused (turning can

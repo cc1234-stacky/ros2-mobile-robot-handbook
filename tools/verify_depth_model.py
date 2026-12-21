@@ -86,11 +86,23 @@ def main() -> int:
         net.setInput(blob)
         raw = np.asarray(net.forward().squeeze(), dtype=np.float32)
         print(f"[INFO] raw output shape: {tuple(raw.shape)}")
+        if raw.ndim != 2:
+            print(f"[FAIL] ONNX output must squeeze to a 2-D (H, W) map; got shape {tuple(raw.shape)}")
+            return 1
         flat = raw.reshape(-1).tolist()
         out_ok, out_msg, stats = validate_depth_values(flat, args.output_kind)
         print(f"[INFO] raw output stats: {stats}")
         if not out_ok:
             print(f"[FAIL] raw output contract ({args.output_kind}): {out_msg}")
+            return 1
+        # Mirror the node's post-resize valid-ratio guard (640x480, threshold 0.80).
+        raw_resized = cv2.resize(raw, (640, 480), interpolation=cv2.INTER_LINEAR)
+        resized_ok, resized_msg, resized_stats = validate_depth_values(
+            raw_resized.reshape(-1).tolist(), args.output_kind, min_valid_ratio=0.80
+        )
+        print(f"[INFO] resized 640x480 output stats: {resized_stats}")
+        if not resized_ok:
+            print(f"[FAIL] resized output contract ({args.output_kind}): {resized_msg}")
             return 1
         print(f"[PASS] ONNX depth model contract satisfied: {out_msg}")
         return 0

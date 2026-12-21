@@ -1,6 +1,6 @@
 # 09. 单目视觉三维空间建模与稠密点云/体素建图指南
 
-在完成 2D 视觉巡线与红标识别（[06. 视觉感知开发指南](./06-vision-perception-guide.md)）的基础上，本项目进一步构建了**单目视觉三维空间建模子系统（[`src/vision_3d_mapper_node.py`](../src/vision_3d_mapper_node.py)）**，利用小车已安装的 `-25°` 下俯 USB 摄像头、URDF 精确外参与 HC-SR04 超声波测距，将现实物理空间实时重建为**带真实米制尺度的彩色 3D 点云（ROS 2 `PointCloud2` / `.PLY`）、3D 体素网格（`.STL`）及 2D Nav2 占据栅格地图**。
+在完成 2D 视觉巡线与红标识别（[06. 视觉感知开发指南](./06-vision-perception-guide.md)）的基础上，本项目进一步构建了**单目视觉三维空间建模子系统（[`src/vision_3d_mapper_node.py`](../src/vision_3d_mapper_node.py)）**，利用小车已安装的 `-25°` 下俯 USB 摄像头、URDF 精确外参与地面平面几何自标定（HC-SR04 仅用于 2D 避障与离线旧版仿真），将现实物理空间实时重建为**带真实米制尺度的彩色 3D 点云（ROS 2 `PointCloud2` / `.PLY`）、3D 体素网格（`.STL`）及 2D Nav2 占据栅格地图**。
 
 ![Visual 3D Spatial Reconstruction](./assets/visual_3d_spatial_reconstruction.png)
 
@@ -8,15 +8,16 @@
 
 ## 1. 单目视觉如何把现实三维空间重建出来？（核心算法原理）
 
-单目摄像头本身只能采集 2D 像素 $(u, v)$，存在经典的**尺度模糊（Scale Ambiguity）**问题。本系统通过**几何外参 + 多视图三角化 + 超声波绝对尺度锚定**三层管线彻底解决真实世界 3D 建模难题：
+单目摄像头本身只能采集 2D 像素 $(u, v)$，存在经典的**尺度模糊（Scale Ambiguity）**问题。本系统通过**几何外参 + 多视图三角化/地面逆透视 + 地面平面几何自标定**三层管线解决真实世界 3D 建模难题：
 
 ```mermaid
 flowchart LR
     CAM["USB 单目摄像头\n(640x480, -25° 俯仰)"] --> MODES{"建图后端模式"}
     MODES -->|"模式 A: 轻量 CPU 零权重"| SFM["地面逆透视 IPM\n+ 双视图 ORB 特征三角化"]
     MODES -->|"模式 B: 稠密 AI 深度 (ONNX)"| DNN["Depth Anything V2 / MiDaS\nOpenCV DNN 相对深度图"]
-    US["HC-SR04 超声波\n(/ultrasonic/range)"] --> SCALE["在线 EMA 绝对尺度锚定\n(消除单目尺度漂移)"]
-    DNN --> SCALE
+    GROUND["地面平面几何自标定\n(相机高度/俯仰 + EMA + 离群/跳变保护)"] --> SCALE["在线米制尺度恢复\n(消除单目尺度漂移)"]
+    DNN --> GROUND
+    GROUND --> SCALE
     ODOM["差速里程计位姿\nPose2D (x, y, yaw)"] --> TF["URDF SE(3) 相机外参\nbase_link -> camera_optical"]
     SFM --> FUSE["全局 2.5 cm 3D 体素哈希融合\n(min_hits 剔除孤立噪点)"]
     SCALE --> FUSE
@@ -36,7 +37,7 @@ $$\mathbf{P}_{\text{opt}} = Z_c \begin{bmatrix} \frac{u - c_x}{f_x} \\ \frac{v -
 | 模式 | 运行条件 | 核心算法 | 适用场景 |
 | :--- | :--- | :--- | :--- |
 | **模式 A（默认零权重 CPU 模式）** | 任意 Ubuntu 电脑 / 树莓派 + 普通 USB 摄像头 | 底部区域执行**地面平面射线求交（IPM）**重建真实路面与赛道；行驶基线 $\ge 4\text{ cm}$ 时提取 **ORB 特征点**并执行**双视图最小二乘中点三角化**（自动剔除视差 $< 1.5^\circ$ 或异面残差 $> 3.5\text{ cm}$ 的误匹配） | 低算力嵌入式板卡 `10 Hz` 实时稀疏/半稠密 3D 建图 |
-| **模式 B（ONNX 稠密深度模式）** | 传入 `--depth-model depth_anything_v2_vits.onnx` 或 `midas_v21_small_256.onnx` | 通过 `cv2.dnn.readNetFromONNX` 推理逐像素深度图（输入尺寸由 `--depth-input-width/--depth-input-height` 配置，默认 `256×256` RGB ImageNet 归一化；原始输出语义由 `--depth-output-kind` 指定，默认 `inverse_depth` 逆深度，也可选 `relative_depth` 相对深度），并在推理前校验模型文件/可选 SHA-256 与原始输出有限性/正值比例/非平坦性。live 路径采用**地面平面几何自标定**（利用已知相机高度 `0.1446 m` 与俯仰 `+25°` 下俯，在画面底部 `65%~100%` 区域对 `Z_cam / D_rel` 取中位数并做 EMA 平滑；带 MAD/内点比例、尺度跳变与分辨率校验；成功标定时更新 `_last_scale_t`，若单帧地面采样不足但在 `10 s` TTL 内沿用上次有效尺度） | 室内走廊、桌面障碍物、墙体与物体的**稠密 3D 空间建模** |
+| **模式 B（ONNX 稠密深度模式）** | 传入 `--depth-model depth_anything_v2_vits.onnx` 或 `midas_v21_small_256.onnx` | 通过 `cv2.dnn.readNetFromONNX` 推理逐像素深度图（输入尺寸由 `--depth-input-width/--depth-input-height` 配置，默认 `256×256` RGB ImageNet 归一化；原始输出语义由 `--depth-output-kind` 指定，默认 `inverse_depth` 逆深度，也可选 `relative_depth` 相对深度），并在推理前校验模型文件/可选 SHA-256 与原始输出有限性/正值比例/非平坦性。live 路径采用**地面平面几何自标定**（利用已知相机高度 `0.1446 m` 与俯仰 `+25°` 下俯，在画面底部 `65%~100%` 区域对 `Z_cam / D_rel` 取中位数并做 EMA 平滑；带相对偏差 `≤ 25%` 离群剔除、内点比例 `≥ 60%`、尺度跳变限幅与分辨率校验；成功标定时更新 `_last_scale_t`，若单帧地面采样不足但在 `10 s` TTL 内沿用上次有效尺度） | 室内走廊、桌面障碍物、墙体与物体的**稠密 3D 空间建模** |
 
 ### 1.3 全局 3D 体素哈希融合与导出产物
 
@@ -56,7 +57,7 @@ $$\mathbf{P}_{\text{opt}} = Z_c \begin{bmatrix} \frac{u - c_x}{f_x} \\ \frac{v -
 python3 src/vision_3d_mapper_node.py --self-test
 ```
 
-验证内容涵盖：① 中心光轴地面 IPM 射线求交（`0.354 m` 误差 `< 1 mm`）；② 双视图 SfM 墙角三维三角化（`0.000 mm` 代数精度）；③ 超声波绝对尺度锚定公式；④ `min_hits=2` 体素孤立噪点剔除；⑤ 含噪声多帧走廊 3D 重建精度审计；⑥ 地面平面几何自标定（`0.4200` 尺度恢复）；⑦ 地面标定故障防护（零/NaN 深度、障碍物离群、尺度跳变、分辨率不匹配均拒绝）；⑧ ONNX 模型文件/契约辅助（`inverse_depth` / `relative_depth` 输出校验、SHA-256 固定校验，无需真实权重）。
+验证内容涵盖：① 中心光轴地面 IPM 射线求交（`0.354 m` 误差 `< 1 mm`）；② 双视图 SfM 墙角三维三角化（`0.000 mm` 代数精度）；③ 旧版超声波绝对尺度锚定公式（离线兼容自检）；④ `min_hits=2` 体素孤立噪点剔除；⑤ 含噪声多帧走廊 3D 重建精度审计；⑥ 地面平面几何自标定（`0.4200` 尺度恢复）；⑦ 地面标定故障防护（零/NaN 深度、障碍物离群、尺度跳变、分辨率不匹配均拒绝）；⑧ ONNX 模型文件/契约辅助（`inverse_depth` / `relative_depth` 输出校验、SHA-256 固定校验，无需真实权重）。
 
 ### 2.2 一键生成三维重建 `.PLY` 点云、`.STL` 体素模型与 4 联可视化图
 

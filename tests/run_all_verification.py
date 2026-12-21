@@ -163,6 +163,11 @@ def check_repo_artifacts() -> bool:
         ("PID latches vision_target", "update_vision_target" in read("src/pid_track_avoid_node.py")),
         ("ONNX model contract validation wired", "validate_depth_model_file" in read("src/vision_3d_mapper_node.py") and "depth_output_kind" in read("src/vision_3d_mapper_node.py")),
         ("ONNX model weights excluded from git", "models/*.onnx" in read(".gitignore")),
+        ("firmware rejects non-finite $VEL values", "isfinite(linX)" in read("firmware/sensor_serial_bridge/sensor_serial_bridge.ino")),
+        ("CI regenerates PCB and runs KiCad 8 DRC after zone refill",
+         "pcb-generate" in read(".github/workflows/ci.yml")
+         and "ZONE_FILLER" in read(".github/workflows/ci.yml")
+         and "kicad-cli pcb drc" in read(".github/workflows/ci.yml")),
     ]
     for name, ok in checks:
         if not ok:
