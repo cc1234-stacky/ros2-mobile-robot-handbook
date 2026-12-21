@@ -200,14 +200,17 @@ void processHostVelFrame(const String &line) {
       return;  // Local sensor-fault stop; reverse still allowed
     }
   } else if (invalidRangeStreak >= INVALID_CREEP_SAMPLES) {
-    // Limit both linear speed and outer-wheel speed during invalid-range creep
-    float vLeft  = linX - 0.5f * angZ * WHEEL_BASE_M;
-    float vRight = linX + 0.5f * angZ * WHEEL_BASE_M;
-    float maxWheel = fmax(fabs(vLeft), fabs(vRight));
-    if (linX > 0.0f && maxWheel > INVALID_CREEP_MAX_MPS) {
-      float s = INVALID_CREEP_MAX_MPS / maxWheel;
-      linX *= s;
-      angZ *= s;
+    // Limit outer-wheel speed for forward AND in-place turns during
+    // invalid-range creep; reverse (linX < 0) stays exempt so the robot can back out.
+    if (linX > 0.0f || (linX == 0.0f && angZ != 0.0f)) {
+      float vLeft  = linX - 0.5f * angZ * WHEEL_BASE_M;
+      float vRight = linX + 0.5f * angZ * WHEEL_BASE_M;
+      float maxWheel = fmax(fabs(vLeft), fabs(vRight));
+      if (maxWheel > INVALID_CREEP_MAX_MPS) {
+        float s = INVALID_CREEP_MAX_MPS / maxWheel;
+        linX *= s;
+        angZ *= s;
+      }
     }
   }
   applyDifferentialTwist(linX, angZ);

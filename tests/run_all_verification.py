@@ -7,7 +7,7 @@ Runs in < 2 seconds using Python stdlib only (executed automatically by GitHub A
   2. Monocular OpenCV 2D vision perception self-test (4 scenarios)
   3. Bidirectional UART $SENS / $VEL XOR protocol self-test (7 scenarios)
   4. 2D differential-drive closed-loop kinematic simulation benchmark
-  5. Monocular visual 3D spatial reconstruction & metric triangulation self-test (6 scenarios)
+  5. Monocular visual 3D spatial reconstruction & metric triangulation self-test (7 scenarios)
   6. Full PCB, Mechanical CAD (STEP + DXF), Visual 3D Map (PLY/STL), ROS 2 URDF/Pkg, BOM & Docs audit
 
 Usage:
@@ -160,7 +160,7 @@ def check_repo_artifacts() -> bool:
         ("no hardcoded Windows paths in scripts", "d:\\" not in read("hardware/generate_smartcar_pcb.py") and "d:\\" not in read("mechanical/scripts/build_full_assembly.py")),
         ("firmware invalid-range local protection", "invalidRangeStreak" in read("firmware/sensor_serial_bridge/sensor_serial_bridge.ino")),
         ("bridge encodes NaN/Inf safely", "math.isfinite" in read("src/serial_bridge_node.py")),
-        ("PID latches vision_target", "_vision_target_latched" in read("src/pid_track_avoid_node.py")),
+        ("PID latches vision_target", "update_vision_target" in read("src/pid_track_avoid_node.py")),
     ]
     for name, ok in checks:
         if not ok:
@@ -182,7 +182,7 @@ def main() -> int:
     ]
     print("\n============================================================")
     if all(results):
-        print("[ALL CHECKS PASSED] 6/6 verification suites succeeded (26 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).")
+        print("[ALL CHECKS PASSED] 6/6 verification suites succeeded (27 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).")
         return 0
     print("[VERIFICATION FAILED] One or more checks did not pass.")
     return 1

@@ -269,40 +269,58 @@ class Visual3DMapper:
         v_start_ratio: float = 0.65,
         stride: int = 8,
         alpha: float = 0.25,
+        inlier_rel_tol: float = 0.25,
+        min_inlier_ratio: float = 0.60,
+        max_jump_ratio: float = 1.50,
     ) -> Optional[float]:
         """Self-calibrate metric scale using known camera height/pitch on floor pixels.
 
-        Unlike projecting the +4 deg upward HC-SR04 ray into the -25 deg downward
-        camera FOV (which exits the top edge beyond ~0.55 m), floor pixels in the
-        bottom band are always visible. Returns updated EMA scale, or None when
-        insufficient valid floor samples are available.
+        Guards against:
+          - resolution mismatch between incoming grid and calibrated intrinsics
+          - zero / negative / non-finite depth predictions
+          - obstacles / outliers in the bottom band (MAD/relative inlier ratio)
+          - sudden frame-to-frame scale jumps that would corrupt EMA and refresh TTL
+        Returns updated EMA scale, or None when the frame is rejected.
         """
-        h = self.params.height
-        w = self.params.width
+        grid_h = len(rel_depth_grid)  # type: ignore[arg-type]
+        grid_w = len(rel_depth_grid[0]) if grid_h > 0 else 0  # type: ignore[index]
+        if grid_h != self.params.height or grid_w != self.params.width:
+            return None
         origin, _ = self.camera_world_pose(pose)
         ratios: List[float] = []
-        v0 = max(0, int(h * v_start_ratio))
-        for v in range(v0, h, stride):
-            for u in range(0, w, stride):
+        total_candidates = 0
+        v0 = max(0, int(grid_h * v_start_ratio))
+        for v in range(v0, grid_h, stride):
+            for u in range(0, grid_w, stride):
                 _, d_w = self.pixel_to_world_ray(u, v, pose)
                 if d_w[2] >= -0.05:
                     continue
                 t_ray = -origin[2] / d_w[2]
                 if not (0.15 <= t_ray <= 2.20):
                     continue
+                total_candidates += 1
                 ray_opt = self.pixel_to_optical_ray(u, v)
                 z_true_cam = t_ray * ray_opt[2]
-                d_rel = float(rel_depth_grid[v][u])  # works for ndarray and nested lists
+                d_rel = float(rel_depth_grid[v][u])  # type: ignore[index]
                 if math.isfinite(d_rel) and d_rel > 1e-4:
                     ratios.append(z_true_cam / d_rel)
-        if len(ratios) < 12:
+        if total_candidates == 0 or len(ratios) < 12:
             return None
         ratios.sort()
-        inst_scale = ratios[len(ratios) // 2]
-        if self._scale_ema is None:
-            self._scale_ema = inst_scale
-        else:
+        med = ratios[len(ratios) // 2]
+        if not (math.isfinite(med) and med > 1e-4):
+            return None
+        inliers = [r for r in ratios if abs(r - med) <= inlier_rel_tol * med]
+        if len(inliers) < 12 or (len(inliers) / float(total_candidates)) < min_inlier_ratio:
+            return None
+        inst_scale = inliers[len(inliers) // 2]
+        if self._scale_ema is not None:
+            ratio = inst_scale / self._scale_ema
+            if ratio > max_jump_ratio or ratio < (1.0 / max_jump_ratio):
+                return None
             self._scale_ema = (1.0 - alpha) * self._scale_ema + alpha * inst_scale
+        else:
+            self._scale_ema = inst_scale
         return self._scale_ema
 
     def insert_point(self, pt: Point3D) -> None:
@@ -574,8 +592,8 @@ def simulate_corridor_3d_mapping(
 
 
 def run_self_test() -> int:
-    """Run 6 deterministic zero-dependency 3D visual mapping verification scenarios."""
-    print("[3D VISION MAPPER SELF-TEST] Running 6 spatial reconstruction checks...")
+    """Run 7 deterministic zero-dependency 3D visual mapping verification scenarios."""
+    print("[3D VISION MAPPER SELF-TEST] Running 7 spatial reconstruction checks...")
     mapper = Visual3DMapper()
 
     # Case 1: Exact ground-plane ray intersection at center pixel (u=320, v=240)
@@ -638,7 +656,24 @@ def run_self_test() -> int:
     assert g_scale is not None and abs(g_scale - gt_scale) / gt_scale < 0.005, g_scale
     print(f"  [PASS] Case 6 (Ground-Plane Self-Calib)    -> recovered scale = {g_scale:.4f} (true {gt_scale:.4f})")
 
-    print("[3D VISION MAPPER SELF-TEST] All 6/6 3D spatial mapping scenarios passed successfully.")
+    # Case 7: Robustness guards (zero/NaN depth, obstacle outliers, jump reject, bad shape)
+    bad_zero = [[0.0 for _ in range(mapper.params.width)] for _ in range(mapper.params.height)]
+    assert g_mapper.calibrate_scale_from_ground(bad_zero, pose0) is None
+    bad_shape = [[1.0 for _ in range(160)] for _ in range(120)]
+    assert g_mapper.calibrate_scale_from_ground(bad_shape, pose0) is None
+    # 50% of the floor band corrupted by a close obstacle -> inlier ratio < 60% -> rejected
+    obs_rel = [row[:] for row in synth_rel]
+    for v in range(int(mapper.params.height * 0.65), mapper.params.height, 8):
+        for u in range(0, mapper.params.width // 2, 8):
+            obs_rel[v][u] = synth_rel[v][u] * 0.25
+    assert g_mapper.calibrate_scale_from_ground(obs_rel, pose0) is None
+    # Sudden 3x global scale jump must be rejected without corrupting EMA
+    jump_rel = [[val / 3.0 for val in row] for row in synth_rel]
+    assert g_mapper.calibrate_scale_from_ground(jump_rel, pose0) is None
+    assert abs(g_mapper._scale_ema - gt_scale) < 1e-4  # EMA preserved
+    print("  [PASS] Case 7 (Ground-Calib Fault Guards)  -> rejected zero/shape/obstacle/jump")
+
+    print("[3D VISION MAPPER SELF-TEST] All 7/7 3D spatial mapping scenarios passed successfully.")
     return 0
 
 
@@ -816,6 +851,8 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self._scale_ttl_s = 10.0
             self._last_scale_t: Optional[float] = None
             self._warned_no_anchor = False
+            self._warned_bad_res = False
+            self._warned_bad_onnx = False
             if not self.cap.isOpened():
                 self.get_logger().error(
                     f"Failed to open camera /dev/video{dev_id}; 3D mapping will produce no new points."
@@ -861,12 +898,18 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
                 return
             self._read_fail_count = 0
             h, w = bgr.shape[:2]
+            if (h, w) != (self.mapper.params.height, self.mapper.params.width):
+                if not self._warned_bad_res:
+                    self._warned_bad_res = True
+                    self.get_logger().error(
+                        f"Camera resolution {w}x{h} does not match calibrated intrinsics "
+                        f"{self.mapper.params.width}x{self.mapper.params.height}; skipping mapping."
+                    )
+                return
 
             if self.depth_net is not None:
                 # Depth Anything / MiDaS style preprocessing:
-                # (rgb/255 - mean) / std. blobFromImage alone cannot divide
-                # by std, and feeding 0-255-scale means after 1/255 scaling
-                # (the previous code) shifted inputs by ~-123.
+                # (rgb/255 - mean) / std. Output is expected to be positive inverse depth.
                 rgb = cv2.cvtColor(cv2.resize(bgr, (256, 256)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
                 mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
                 std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -874,7 +917,16 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
                 self.depth_net.setInput(blob)
                 inv_depth = self.depth_net.forward().squeeze()
                 inv_depth = cv2.resize(inv_depth, (w, h), interpolation=cv2.INTER_LINEAR)
-                rel_depth = 1.0 / np.maximum(inv_depth, 1e-3)
+                valid_mask = np.isfinite(inv_depth) & (inv_depth > 1e-4)
+                if float(np.mean(valid_mask)) < 0.30:
+                    if not self._warned_bad_onnx:
+                        self._warned_bad_onnx = True
+                        self.get_logger().error(
+                            "ONNX depth output has <30% finite positive inverse-depth pixels; skipping frame."
+                        )
+                    self._publish_cloud()
+                    return
+                rel_depth = np.where(valid_mask, 1.0 / np.where(valid_mask, inv_depth, 1.0), np.nan)
                 now_t = time.monotonic()
                 # Primary live calibration: ground-plane self-calibration from
                 # known camera height (0.1446 m) & pitch (+25 deg down). This
@@ -896,7 +948,10 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
                     return
                 for v in range(60, h, 8):
                     for u in range(0, w, 8):
-                        pt = self.mapper.unproject_metric_pixel(u, v, float(rel_depth[v, u]) * scale, self.pose)
+                        d_val = float(rel_depth[v, u])
+                        if not math.isfinite(d_val):
+                            continue
+                        pt = self.mapper.unproject_metric_pixel(u, v, d_val * scale, self.pose)
                         if pt is not None and -0.05 <= pt[2] <= 1.20:
                             b_c, g_c, r_c = bgr[v, u]
                             self.mapper.insert_point(Point3D(pt[0], pt[1], pt[2], int(r_c), int(g_c), int(b_c)))

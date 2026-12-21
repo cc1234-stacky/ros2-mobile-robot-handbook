@@ -32,7 +32,7 @@
 
 ### 单目视觉三维空间建模与稠密点云重建（[`src/vision_3d_mapper_node.py`](./src/vision_3d_mapper_node.py)）
 
-利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS + HC-SR04 在线绝对尺度锚定）** 双后端，将现实环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素，合成注入噪声下三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**（仿真结果，非实景实测））及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
+利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS，live 路径采用地面平面几何自标定 + 离群/跳变保护）** 双后端，将环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素；旧版理想化合成锚点仿真下三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**，*不代表 live ONNX 实测精度*）及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
 
 ![Visual 3D Spatial Reconstruction](./docs/assets/visual_3d_spatial_reconstruction.png)
 
@@ -133,7 +133,7 @@ flowchart LR
 
 ### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
 
-仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉（4 场景）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（6 场景）共 **26 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
+仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉（4 场景）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（7 场景）共 **27 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
 
 ```bash
 git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
@@ -148,14 +148,14 @@ python3 tests/run_all_verification.py
 === [2/6 Monocular 2D Vision Perception Self-Test] ===      -> PASS (4/4)
 === [3/6 UART $SENS / $VEL Protocol Self-Test] ===          -> PASS (7/7)
 === [4/6 2D Differential-Drive Closed-Loop Simulation] ===  -> PASS (RMSE -15.9%, Peak -26.2%)
-=== [5/6 Monocular Visual 3D Spatial Mapping Self-Test] === -> PASS (6/6, 3D RMSE 4.99 mm)
+=== [5/6 Monocular Visual 3D Spatial Mapping Self-Test] === -> PASS (7/7, 3D RMSE 4.99 mm)
 === [6/6 PCB, 3D/2D CAD, Visual 3D Map, ROS 2 URDF/Pkg, BOM & Docs Audit] ===
   [PASS] All 58 required project artifacts verified.
   [PASS] All 5 ISO-10303-21 STEP solids + 2D DXF blueprint + 3D PLY/STL map verified.
   [PASS] ROS 2 URDF verified: 12 links, 11 joints (REP-103).
   [PASS] ROS 2 package.xml (format 3) & BOM.csv verified: 24 line items, 37 total parts.
 ============================================================
-[ALL CHECKS PASSED] 6/6 verification suites succeeded (26 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
+[ALL CHECKS PASSED] 6/6 verification suites succeeded (27 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
 ```
 
 ### 步骤 2：在 Ubuntu + ROS 2 Humble 上编译安装或一键拉起全栈节点
