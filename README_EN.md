@@ -93,7 +93,7 @@ cd ros2-mobile-robot-handbook
 python3 tests/run_all_verification.py
 ```
 
-Verifies all **27/27 unit scenarios** (control, 2D vision, UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
+Verifies all **28/28 unit scenarios** (control, 2D vision, UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
 
 ### Step 2: Build with `colcon` or Launch Full ROS 2 Stack on Ubuntu 22.04
 
@@ -122,6 +122,7 @@ ros2 launch launch/smartcar_full_stack.launch.py
 - **[07 - Parametric 3D-Printable Brackets, 19-Part Assembly & ROS 2 URDF](./docs/07-mechanical-brackets-and-3d-printing.md)**
 - **[08 - Power-Tree Thermal Budget & 4-Stage Hardware Bring-Up Report](./docs/08-power-budget-and-bringup-report.md)**
 - **[09 - Monocular Visual 3D Spatial Mapping & Dense Point-Cloud Reconstruction](./docs/09-visual-3d-spatial-mapping.md)**
+- **[10 - V2.0 Hardware Upgrade Proposal: Power Protection, Buck & J6 Keying (proposal only, V1.0 unchanged)](./docs/10-v2-hardware-power-protection-and-j6-proposal.md)**
 
 ---
 

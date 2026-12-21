@@ -7,7 +7,7 @@ Runs in < 2 seconds using Python stdlib only (executed automatically by GitHub A
   2. Monocular OpenCV 2D vision perception self-test (4 scenarios)
   3. Bidirectional UART $SENS / $VEL XOR protocol self-test (7 scenarios)
   4. 2D differential-drive closed-loop kinematic simulation benchmark
-  5. Monocular visual 3D spatial reconstruction & metric triangulation self-test (7 scenarios)
+  5. Monocular visual 3D spatial reconstruction & metric triangulation self-test (8 scenarios)
   6. Full PCB, Mechanical CAD (STEP + DXF), Visual 3D Map (PLY/STL), ROS 2 URDF/Pkg, BOM & Docs audit
 
 Usage:
@@ -161,6 +161,8 @@ def check_repo_artifacts() -> bool:
         ("firmware invalid-range local protection", "invalidRangeStreak" in read("firmware/sensor_serial_bridge/sensor_serial_bridge.ino")),
         ("bridge encodes NaN/Inf safely", "math.isfinite" in read("src/serial_bridge_node.py")),
         ("PID latches vision_target", "update_vision_target" in read("src/pid_track_avoid_node.py")),
+        ("ONNX model contract validation wired", "validate_depth_model_file" in read("src/vision_3d_mapper_node.py") and "depth_output_kind" in read("src/vision_3d_mapper_node.py")),
+        ("ONNX model weights excluded from git", "models/*.onnx" in read(".gitignore")),
     ]
     for name, ok in checks:
         if not ok:
@@ -182,7 +184,7 @@ def main() -> int:
     ]
     print("\n============================================================")
     if all(results):
-        print("[ALL CHECKS PASSED] 6/6 verification suites succeeded (27 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).")
+        print("[ALL CHECKS PASSED] 6/6 verification suites succeeded (28 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).")
         return 0
     print("[VERIFICATION FAILED] One or more checks did not pass.")
     return 1

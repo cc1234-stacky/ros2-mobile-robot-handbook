@@ -22,4 +22,4 @@
   - Closed-loop 2D physics benchmark (`sim/closed_loop_sim.py`): Vision+IR fusion cuts tight-chicane RMSE by **`-19.7%`** (`9.00 → 7.22 mm`) and peak overshoot by **`-30.8%`** (`20.61 → 14.25 mm`).
   - **Monocular Visual 3D Spatial Reconstruction** (`src/vision_3d_mapper_node.py`): Ground IPM + Two-View ORB-SfM triangulation + ONNX dense depth (`Depth Anything V2` / `MiDaS` with live ground-plane self-calibration & outlier/jump guards; legacy synthetic-anchor sim `5.05 mm` RMSE / `0.29%` scale error, *not live ONNX field accuracy*), exporting ROS 2 `PointCloud2`, colored `.PLY`, and 3D voxel `.STL`.
 - **Automated Quality Gate (GitHub Actions CI)**
-  - `python3 tests/run_all_verification.py`: **6/6 verification suites PASS** (27 unit tests + closed-loop sim + 58 artifacts / 5 STEP / DXF / PLY / URDF / `package.xml` / BOM audit).
+  - `python3 tests/run_all_verification.py`: **6/6 verification suites PASS** (28 unit tests + closed-loop sim + 58 artifacts / 5 STEP / DXF / PLY / URDF / `package.xml` / BOM audit).

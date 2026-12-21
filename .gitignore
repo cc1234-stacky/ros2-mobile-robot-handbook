@@ -5,3 +5,8 @@ build/
 install/
 log/
 .DS_Store
+
+# ONNX depth model weights are downloaded locally; see models/README.md
+models/*.onnx
+models/*.onnx.data
+models/onnx_manifest.json

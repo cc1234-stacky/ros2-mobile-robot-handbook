@@ -1,0 +1,19 @@
+{
+  "_comment": "Copy this file to models/onnx_manifest.json and fill sha256 with the value printed by tools/verify_depth_model.py. Never commit .onnx weights.",
+  "models": [
+    {
+      "filename": "depth_anything_v2_vits.onnx",
+      "input_width": 256,
+      "input_height": 256,
+      "output_kind": "inverse_depth",
+      "sha256": ""
+    },
+    {
+      "filename": "midas_v21_small_256.onnx",
+      "input_width": 256,
+      "input_height": 256,
+      "output_kind": "inverse_depth",
+      "sha256": ""
+    }
+  ]
+}

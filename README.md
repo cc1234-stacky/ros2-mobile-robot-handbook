@@ -133,7 +133,7 @@ flowchart LR
 
 ### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
 
-仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉（4 场景）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（7 场景）共 **27 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
+仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉（4 场景）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
 
 ```bash
 git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
@@ -148,14 +148,14 @@ python3 tests/run_all_verification.py
 === [2/6 Monocular 2D Vision Perception Self-Test] ===      -> PASS (4/4)
 === [3/6 UART $SENS / $VEL Protocol Self-Test] ===          -> PASS (7/7)
 === [4/6 2D Differential-Drive Closed-Loop Simulation] ===  -> PASS (RMSE -15.9%, Peak -26.2%)
-=== [5/6 Monocular Visual 3D Spatial Mapping Self-Test] === -> PASS (7/7, 3D RMSE 4.99 mm)
+=== [5/6 Monocular Visual 3D Spatial Mapping Self-Test] === -> PASS (8/8, 3D RMSE 4.99 mm)
 === [6/6 PCB, 3D/2D CAD, Visual 3D Map, ROS 2 URDF/Pkg, BOM & Docs Audit] ===
   [PASS] All 58 required project artifacts verified.
   [PASS] All 5 ISO-10303-21 STEP solids + 2D DXF blueprint + 3D PLY/STL map verified.
   [PASS] ROS 2 URDF verified: 12 links, 11 joints (REP-103).
   [PASS] ROS 2 package.xml (format 3) & BOM.csv verified: 24 line items, 37 total parts.
 ============================================================
-[ALL CHECKS PASSED] 6/6 verification suites succeeded (27 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
+[ALL CHECKS PASSED] 6/6 verification suites succeeded (28 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
 ```
 
 ### 步骤 2：在 Ubuntu + ROS 2 Humble 上编译安装或一键拉起全栈节点
@@ -201,7 +201,8 @@ ros2 launch launch/smartcar_full_stack.launch.py
 | **06** | [视觉感知系统开发指南（OpenCV ROI 巡线与目标识别）](./docs/06-vision-perception-guide.md) | 摄像头安装倾角标定、OpenCV 图像处理流水线、HSV 红标识别、视觉-红外互补融合与自测验证 |
 | **07** | [3D 可打印机械结构支架、整车 19 件套总成与 URDF 规范](./docs/07-mechanical-brackets-and-3d-printing.md) | 3 套免支撑 FDM 支架的 Build123d 建模与 0-DFM 审计、整车 19 件套 0-干涉总成、剖视图及 ROS 2 URDF |
 | **08** | [电源树功耗热耗校核与单板 Bring-Up 调试验收规范](./docs/08-power-budget-and-bringup-report.md) | 2S 电源树功耗预算、LM7805 压差温升与 V2.0 演进分析、1000 μF 瞬态计算、4 阶段 Bring-Up 与复测闭环模板 |
-| **09** | [单目视觉三维空间建模与稠密点云/体素建图指南](./docs/09-visual-3d-spatial-mapping.md) | 针孔 `SE(3)` 外参反投影、双视图 ORB-SfM 三角化、ONNX 深度+超声尺度锚定、`.PLY`/`.STL`/RViz2 3D 建图 |
+| **09** | [单目视觉三维空间建模与稠密点云/体素建图指南](./docs/09-visual-3d-spatial-mapping.md) | 针孔 `SE(3)` 外参反投影、双视图 ORB-SfM 三角化、ONNX 深度模型契约/哈希校验 + 地面平面自标定（含离群/跳变保护）、`.PLY`/`.STL`/RViz2 3D 建图 |
+| **10** | [V2.0 硬件改板建议：电源保护、Buck 升级与 J6 防呆](./docs/10-v2-hardware-power-protection-and-j6-proposal.md) | 仅建议文档（不改已签核 V1.0 PCB）：3 A PTC/保险丝、PMOS 防反接、5 V Buck、低电压检测、J6 去 5 V 防呆、BOM 草案与验证清单 |
 
 ---
 
@@ -267,6 +268,7 @@ ros2-mobile-robot-handbook/
     ├── 07-mechanical-brackets-and-3d-printing.md # 3D 支架建模、整车 19 件套总成与 URDF 规范
     ├── 08-power-budget-and-bringup-report.md     # 电源树功耗热耗校核与单板 Bring-Up 验收手册
     ├── 09-visual-3d-spatial-mapping.md           # 单目视觉三维空间重建、点云/体素建图与 RViz2 指南
+    ├── 10-v2-hardware-power-protection-and-j6-proposal.md # V2.0 电源保护/Buck/J6 防呆改板建议（不改 V1.0）
     └── assets/                                   # 闭环仿真 GIF、量化对比曲线与三维建图渲染图
 ```
 

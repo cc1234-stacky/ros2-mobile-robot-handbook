@@ -4,11 +4,13 @@ ROS 2 Monocular Visual 3D Spatial Reconstruction & Voxel Mapping Node.
 
 Reconstructs metric 3D physical space (colored PointCloud2 + .PLY + 3D Voxel .STL +
 2D Nav2 Occupancy Costmap) from the SmartCar's -25 deg downward-pitched USB camera
-using exact pinhole geometry, URDF SE(3) extrinsics, and HC-SR04 metric scale anchoring:
+using exact pinhole geometry, URDF SE(3) extrinsics, and ground-plane scale calibration:
 
   1. Live ONNX Monocular Depth Mode (--depth-model depth_anything_v2_vits.onnx / midas.onnx):
-     Runs real-time dense depth estimation via OpenCV DNN, dynamically anchors metric scale
-     against `/ultrasonic/range`, and fuses multi-frame 3D clouds into a global 2 cm voxel map.
+     Runs real-time dense depth estimation via OpenCV DNN, validates the model file
+     SHA-256 / input-output contract, self-calibrates metric scale from the ground plane
+     (with outlier/jump guards + 10 s TTL fallback), and fuses multi-frame 3D clouds into
+     a global 2.5 cm voxel map.
   2. Zero-Model CPU Mode (Default on any USB webcam):
      Combines Ground-Plane Inverse Perspective Mapping (IPM) with Two-View ORB Structure-from-
      Motion (SfM) triangulation along robot odometry motion + ultrasonic obstacle depth anchoring.
@@ -21,16 +23,114 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import math
 import os
 import random
 import struct
 import sys
+import tempfile
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+# ONNX dense-depth model contract (weights are intentionally NOT committed; see models/README.md).
+DEPTH_OUTPUT_KINDS = ("inverse_depth", "relative_depth")
+DEPTH_MIN_VALID_VALUE = 1e-4
+DEPTH_MIN_VALID_RATIO = 0.90
+RECOMMENDED_DEPTH_MODELS = {
+    "depth_anything_v2_vits.onnx": {"input_width": 256, "input_height": 256, "output_kind": "inverse_depth"},
+    "midas_v21_small_256.onnx": {"input_width": 256, "input_height": 256, "output_kind": "inverse_depth"},
+}
+
+
+def sha256_bytes(data: bytes) -> str:
+    """Return lowercase hex SHA-256 for a byte string (stdlib only)."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: str) -> str:
+    """Return lowercase hex SHA-256 for a file on disk (stdlib only)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validate_depth_model_file(model_path: str, expected_sha256: str = "") -> Tuple[bool, str, str]:
+    """Validate an ONNX model path/suffix/non-empty payload and optional SHA-256 pin.
+
+    Returns (ok, actual_sha256, human_readable_message). Pure stdlib so offline tests
+    and CI can verify the contract without OpenCV or ROS 2 installed.
+    """
+    if not model_path:
+        return False, "", "empty model path"
+    if not os.path.isfile(model_path):
+        return False, "", f"model file not found: {model_path}"
+    if os.path.getsize(model_path) <= 0:
+        return False, "", f"model file is empty: {model_path}"
+    if not model_path.lower().endswith(".onnx"):
+        return False, "", f"model file must have .onnx suffix: {model_path}"
+    actual = sha256_file(model_path)
+    expected = (expected_sha256 or "").strip().lower()
+    if expected and expected != actual:
+        return False, actual, f"SHA-256 mismatch: expected {expected}, got {actual}"
+    suffix = "pinned" if expected else "not pinned (pass --depth-expected-sha256 to pin)"
+    return True, actual, f"model file OK ({os.path.getsize(model_path)} bytes, sha256={actual}, {suffix})"
+
+
+def validate_depth_values(
+    values: Sequence[float],
+    output_kind: str = "inverse_depth",
+    min_valid_ratio: float = DEPTH_MIN_VALID_RATIO,
+) -> Tuple[bool, str, Dict[str, float]]:
+    """Validate flattened raw ONNX depth output semantics (stdlib only).
+
+    - ``inverse_depth``: positive finite disparity-like output (larger = closer).
+    - ``relative_depth``: positive finite depth-like output (larger = farther).
+    Rejects empty arrays, too many NaN/Inf/<=1e-4 values, and constant/flat outputs.
+    """
+    if output_kind not in DEPTH_OUTPUT_KINDS:
+        return False, f"unsupported output_kind={output_kind!r}; expected one of {DEPTH_OUTPUT_KINDS}", {}
+    count = len(values)
+    if count == 0:
+        return False, "empty depth output", {}
+    finite_vals: List[float] = []
+    valid_count = 0
+    for raw in values:
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(val):
+            finite_vals.append(val)
+            if val > DEPTH_MIN_VALID_VALUE:
+                valid_count += 1
+    finite_ratio = len(finite_vals) / float(count)
+    valid_ratio = valid_count / float(count)
+    if not finite_vals:
+        return False, "depth output has no finite values", {"count": float(count), "finite_ratio": 0.0, "valid_ratio": 0.0}
+    vmin = min(finite_vals)
+    vmax = max(finite_vals)
+    span = vmax - vmin
+    scale_ref = max(1.0, abs(vmin), abs(vmax))
+    stats = {
+        "count": float(count),
+        "finite_ratio": finite_ratio,
+        "valid_ratio": valid_ratio,
+        "min": vmin,
+        "max": vmax,
+    }
+    if finite_ratio < min_valid_ratio:
+        return False, f"finite ratio {finite_ratio:.3f} < {min_valid_ratio:.2f}", stats
+    if valid_ratio < min_valid_ratio:
+        return False, f"positive (> {DEPTH_MIN_VALID_VALUE}) ratio {valid_ratio:.3f} < {min_valid_ratio:.2f}", stats
+    if span <= 1e-6 * scale_ref:
+        return False, f"constant/flat depth output (min={vmin:.6g}, max={vmax:.6g})", stats
+    return True, f"ok ({output_kind}, valid_ratio={valid_ratio:.3f}, range=[{vmin:.4g}, {vmax:.4g}])", stats
 
 
 @dataclass
@@ -592,8 +692,8 @@ def simulate_corridor_3d_mapping(
 
 
 def run_self_test() -> int:
-    """Run 7 deterministic zero-dependency 3D visual mapping verification scenarios."""
-    print("[3D VISION MAPPER SELF-TEST] Running 7 spatial reconstruction checks...")
+    """Run 8 deterministic zero-dependency 3D visual mapping verification scenarios."""
+    print("[3D VISION MAPPER SELF-TEST] Running 8 spatial reconstruction checks...")
     mapper = Visual3DMapper()
 
     # Case 1: Exact ground-plane ray intersection at center pixel (u=320, v=240)
@@ -673,7 +773,36 @@ def run_self_test() -> int:
     assert abs(g_mapper._scale_ema - gt_scale) < 1e-4  # EMA preserved
     print("  [PASS] Case 7 (Ground-Calib Fault Guards)  -> rejected zero/shape/obstacle/jump")
 
-    print("[3D VISION MAPPER SELF-TEST] All 7/7 3D spatial mapping scenarios passed successfully.")
+    # Case 8: ONNX model file & raw output contract validation (stdlib only, no weights needed)
+    ramp = [0.25 + 0.01 * i for i in range(100)]
+    ok_inv, msg_inv, _ = validate_depth_values(ramp, "inverse_depth")
+    assert ok_inv, msg_inv
+    ok_rel, msg_rel, _ = validate_depth_values(ramp, "relative_depth")
+    assert ok_rel, msg_rel
+    ok_zero, _, _ = validate_depth_values([0.0] * 100, "inverse_depth")
+    assert not ok_zero
+    ok_flat, _, _ = validate_depth_values([2.5] * 100, "inverse_depth")
+    assert not ok_flat
+    ok_nan, _, _ = validate_depth_values([float("nan")] * 20 + ramp[20:], "inverse_depth")
+    assert not ok_nan
+    assert sha256_bytes(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    model_probe = os.path.join(tempfile.gettempdir(), f"smartcar_contract_probe_{os.getpid()}.onnx")
+    try:
+        with open(model_probe, "wb") as fh:
+            fh.write(b"onnx-contract-probe")
+        probe_hash = sha256_bytes(b"onnx-contract-probe")
+        ok_pin, actual_pin, _ = validate_depth_model_file(model_probe, probe_hash)
+        assert ok_pin and actual_pin == probe_hash
+        ok_bad_hash, _, _ = validate_depth_model_file(model_probe, "0" * 64)
+        assert not ok_bad_hash
+        ok_missing, _, _ = validate_depth_model_file(model_probe + ".missing", probe_hash)
+        assert not ok_missing
+    finally:
+        if os.path.exists(model_probe):
+            os.remove(model_probe)
+    print("  [PASS] Case 8 (ONNX Contract & Hash Pin)   -> inverse/relative depth + SHA-256 guards OK")
+
+    print("[3D VISION MAPPER SELF-TEST] All 8/8 3D spatial mapping scenarios passed successfully.")
     return 0
 
 
@@ -795,12 +924,20 @@ def run_demo_map() -> int:
     return 0
 
 
-def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "mapping/live_scan.ply") -> None:
+def run_ros2_3d_mapper_node(
+    depth_model_path: str = "",
+    save_ply_path: str = "mapping/live_scan.ply",
+    depth_input_width: int = 256,
+    depth_input_height: int = 256,
+    depth_output_kind: str = "inverse_depth",
+    depth_expected_sha256: str = "",
+) -> None:
     """
     Live Ubuntu ROS 2 Humble 3D Spatial Mapping Node.
     Subscribes to `/ultrasonic/range` & `/cmd_vel`, reads `/dev/video0`, runs optional ONNX
     monocular depth (Depth Anything V2 / MiDaS) or CPU ORB Two-View SfM + Ground IPM,
     and publishes live `sensor_msgs/msg/PointCloud2` on `/mapping/pointcloud`.
+    ONNX models are checked for file integrity/SHA-256 and raw output semantics before use.
     """
     try:
         import cv2
@@ -823,10 +960,22 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self.declare_parameter("camera_device_id", 0)
             self.declare_parameter("voxel_size_m", 0.025)
             self.declare_parameter("depth_model_path", depth_model_path)
+            self.declare_parameter("depth_input_width", depth_input_width)
+            self.declare_parameter("depth_input_height", depth_input_height)
+            self.declare_parameter("depth_output_kind", depth_output_kind)
+            self.declare_parameter("depth_expected_sha256", depth_expected_sha256)
 
             dev_id = int(self.get_parameter("camera_device_id").value)
             vs = float(self.get_parameter("voxel_size_m").value)
             model_file = str(self.get_parameter("depth_model_path").value)
+            self.depth_input_width = max(32, int(self.get_parameter("depth_input_width").value))
+            self.depth_input_height = max(32, int(self.get_parameter("depth_input_height").value))
+            self.depth_output_kind = str(self.get_parameter("depth_output_kind").value).strip().lower()
+            self.depth_expected_sha256 = str(self.get_parameter("depth_expected_sha256").value).strip().lower()
+            if self.depth_output_kind not in DEPTH_OUTPUT_KINDS:
+                raise ValueError(
+                    f"depth_output_kind must be one of {DEPTH_OUTPUT_KINDS}, got {self.depth_output_kind!r}"
+                )
 
             self.mapper = Visual3DMapper(CameraRigParams(voxel_size_m=vs))
             self.pose = Pose2D(0.0, 0.0, 0.0)
@@ -841,7 +990,29 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self.prev_pose: Optional[Pose2D] = None
             self.orb = cv2.ORB_create(nfeatures=600)
             self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
-            self.depth_net = cv2.dnn.readNetFromONNX(model_file) if (model_file and os.path.isfile(model_file)) else None
+            self.depth_net = None
+            if model_file:
+                model_ok, actual_sha, model_msg = validate_depth_model_file(model_file, self.depth_expected_sha256)
+                if not model_ok:
+                    self.get_logger().error(
+                        f"ONNX depth model rejected ({model_msg}); falling back to CPU ORB-SfM + Ground IPM."
+                    )
+                else:
+                    try:
+                        self.depth_net = cv2.dnn.readNetFromONNX(model_file)
+                        self.get_logger().info(
+                            f"ONNX depth model loaded: {model_msg}; contract input="
+                            f"{self.depth_input_width}x{self.depth_input_height}, output={self.depth_output_kind}"
+                        )
+                        if not self.depth_expected_sha256:
+                            self.get_logger().warning(
+                                f"depth_expected_sha256 is empty; pin this model SHA-256 in config: {actual_sha}"
+                            )
+                    except Exception as exc:
+                        self.get_logger().error(
+                            f"OpenCV failed to load ONNX depth model {model_file}: {exc}; falling back to CPU mode."
+                        )
+                        self.depth_net = None
 
             self.cap = cv2.VideoCapture(dev_id, cv2.CAP_V4L2)
             self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -909,24 +1080,55 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
 
             if self.depth_net is not None:
                 # Depth Anything / MiDaS style preprocessing:
-                # (rgb/255 - mean) / std. Output is expected to be positive inverse depth.
-                rgb = cv2.cvtColor(cv2.resize(bgr, (256, 256)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-                std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-                blob = ((rgb - mean) / std).transpose(2, 0, 1)[None, :, :, :]
-                self.depth_net.setInput(blob)
-                inv_depth = self.depth_net.forward().squeeze()
-                inv_depth = cv2.resize(inv_depth, (w, h), interpolation=cv2.INTER_LINEAR)
-                valid_mask = np.isfinite(inv_depth) & (inv_depth > 1e-4)
-                if float(np.mean(valid_mask)) < 0.30:
+                # (rgb/255 - mean) / std. Contract is validated on the RAW output BEFORE
+                # resizing/conversion so NaN/zero/constant/wrong-semantics frames are skipped
+                # without refreshing the ground-plane scale TTL.
+                try:
+                    rgb = cv2.cvtColor(
+                        cv2.resize(bgr, (self.depth_input_width, self.depth_input_height)),
+                        cv2.COLOR_BGR2RGB,
+                    ).astype(np.float32) / 255.0
+                    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+                    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+                    blob = ((rgb - mean) / std).transpose(2, 0, 1)[None, :, :, :]
+                    self.depth_net.setInput(blob)
+                    raw_output = np.asarray(self.depth_net.forward().squeeze(), dtype=np.float32)
+                    if raw_output.ndim != 2:
+                        raise ValueError(f"expected 2-D raw depth map, got shape {raw_output.shape}")
+                    finite_mask = np.isfinite(raw_output)
+                    valid_raw = finite_mask & (raw_output > DEPTH_MIN_VALID_VALUE)
+                    finite_ratio = float(np.mean(finite_mask))
+                    valid_ratio = float(np.mean(valid_raw))
+                    finite_vals = raw_output[finite_mask]
+                    if finite_vals.size == 0:
+                        raise ValueError("raw depth output has no finite values")
+                    vmin = float(np.min(finite_vals))
+                    vmax = float(np.max(finite_vals))
+                    scale_ref = max(1.0, abs(vmin), abs(vmax))
+                    if finite_ratio < DEPTH_MIN_VALID_RATIO or valid_ratio < DEPTH_MIN_VALID_RATIO:
+                        raise ValueError(
+                            f"raw output contract failed (finite={finite_ratio:.3f}, valid={valid_ratio:.3f}, "
+                            f"required={DEPTH_MIN_VALID_RATIO:.2f})"
+                        )
+                    if (vmax - vmin) <= 1e-6 * scale_ref:
+                        raise ValueError(f"constant/flat raw depth output (min={vmin:.6g}, max={vmax:.6g})")
+                    raw_resized = cv2.resize(raw_output, (w, h), interpolation=cv2.INTER_LINEAR)
+                    valid_mask = np.isfinite(raw_resized) & (raw_resized > DEPTH_MIN_VALID_VALUE)
+                    if float(np.mean(valid_mask)) < 0.80:
+                        raise ValueError(f"resized depth valid ratio {float(np.mean(valid_mask)):.3f} < 0.80")
+                except Exception as exc:
                     if not self._warned_bad_onnx:
                         self._warned_bad_onnx = True
                         self.get_logger().error(
-                            "ONNX depth output has <30% finite positive inverse-depth pixels; skipping frame."
+                            f"ONNX depth contract check failed for output_kind={self.depth_output_kind}: {exc}; skipping frame."
                         )
                     self._publish_cloud()
                     return
-                rel_depth = np.where(valid_mask, 1.0 / np.where(valid_mask, inv_depth, 1.0), np.nan)
+                self._warned_bad_onnx = False
+                if self.depth_output_kind == "inverse_depth":
+                    rel_depth = np.where(valid_mask, 1.0 / np.where(valid_mask, raw_resized, 1.0), np.nan)
+                else:
+                    rel_depth = np.where(valid_mask, raw_resized, np.nan)
                 now_t = time.monotonic()
                 # Primary live calibration: ground-plane self-calibration from
                 # known camera height (0.1446 m) & pitch (+25 deg down). This
@@ -1031,16 +1233,29 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="SmartCar Monocular Visual 3D Spatial Mapping Node")
-    parser.add_argument("--self-test", action="store_true", help="Run 5 zero-dependency 3D geometry & reconstruction checks")
+    parser.add_argument("--self-test", action="store_true", help="Run 8 zero-dependency 3D geometry, calibration & ONNX-contract checks")
     parser.add_argument("--demo-map", action="store_true", help="Run simulated corridor scan & export PLY/STL/PNG")
-    parser.add_argument("--depth-model", default="", help="Optional ONNX monocular depth model path (Depth Anything V2 / MiDaS)")
+    parser.add_argument("--depth-model", default="", help="Optional ONNX monocular depth model path (Depth Anything V2 / MiDaS); weights not bundled")
+    parser.add_argument("--depth-input-width", type=int, default=256, help="ONNX model input width (default: 256)")
+    parser.add_argument("--depth-input-height", type=int, default=256, help="ONNX model input height (default: 256)")
+    parser.add_argument("--depth-output-kind", choices=DEPTH_OUTPUT_KINDS, default="inverse_depth",
+                        help="Raw ONNX output semantics: inverse_depth (default) or relative_depth")
+    parser.add_argument("--depth-expected-sha256", default="",
+                        help="Optional expected SHA-256 of --depth-model; mismatch rejects the model (fail-safe)")
     parser.add_argument("--save-ply", default="mapping/live_scan.ply", help="Output .PLY path on exit in live ROS 2 mode")
     args, _ = parser.parse_known_args()
     if args.self_test:
         return run_self_test()
     if args.demo_map:
         return run_demo_map()
-    run_ros2_3d_mapper_node(depth_model_path=args.depth_model, save_ply_path=args.save_ply)
+    run_ros2_3d_mapper_node(
+        depth_model_path=args.depth_model,
+        save_ply_path=args.save_ply,
+        depth_input_width=args.depth_input_width,
+        depth_input_height=args.depth_input_height,
+        depth_output_kind=args.depth_output_kind,
+        depth_expected_sha256=args.depth_expected_sha256,
+    )
     return 0
 
 

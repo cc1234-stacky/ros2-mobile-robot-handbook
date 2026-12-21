@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile all Python sources (catches syntax errors CI self-tests miss)
-        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py
+        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py tools/*.py
       - name: Parse YAML config and URDF/package XML
         run: |
           pip install pyyaml
@@ -68,3 +68,141 @@ jobs:
           source /opt/ros/humble/setup.bash
           mkdir -p /tmp/ws/src && ln -s "$GITHUB_WORKSPACE" /tmp/ws/src/smartcar_bringup
           cd /tmp/ws && colcon build --packages-select smartcar_bringup
+
+  pcb-generate:
+    name: PCB Generator Reproducibility & KiCad DRC
+    runs-on: ubuntu-latest
+    env:
+      SMARTCAR_PCB_OUT_DIR: ${{ runner.temp }}/pcb_out
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow and KiCad 8 CLI
+        run: |
+          python3 -m pip install --quiet "Pillow>=10.0"
+          sudo add-apt-repository --yes ppa:kicad/kicad-8.0-releases
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends kicad
+          kicad-cli version
+
+      - name: Regenerate PCB into temp dir and compare committed KiCad/ZIP outputs
+        run: |
+          rm -rf "$SMARTCAR_PCB_OUT_DIR"
+          python3 hardware/generate_smartcar_pcb.py
+          python3 - <<'PY'
+          import difflib
+          import hashlib
+          import os
+          import pathlib
+          import sys
+          import zipfile
+
+          gen = pathlib.Path(os.environ["SMARTCAR_PCB_OUT_DIR"])
+          committed = pathlib.Path("hardware/SmartCar_Carrier_V1")
+          names = [
+              "smartcar_carrier_v1.kicad_pro",
+              "smartcar_carrier_v1.kicad_sch",
+              "smartcar_carrier_v1.kicad_pcb",
+          ]
+
+          def lf(data: bytes) -> bytes:
+              # Normalize CRLF so Windows checkout vs Linux CI compares the same content.
+              return data.replace(b"\r\n", b"\n")
+
+          ok = True
+          for name in names:
+              a = gen / name
+              b = committed / name
+              if not a.is_file():
+                  print(f"[FAIL] generator did not emit {name}")
+                  ok = False
+                  continue
+              gen_bytes = lf(a.read_bytes())
+              com_bytes = lf(b.read_bytes())
+              ha = hashlib.sha256(gen_bytes).hexdigest()
+              hb = hashlib.sha256(com_bytes).hexdigest()
+              status = "OK" if ha == hb else "MISMATCH"
+              print(f"{name}: generated={ha[:12]} committed={hb[:12]} [{status}]")
+              if ha != hb:
+                  ok = False
+                  diff = difflib.unified_diff(
+                      com_bytes.decode("utf-8", "ignore").splitlines(),
+                      gen_bytes.decode("utf-8", "ignore").splitlines(),
+                      fromfile="committed/" + name,
+                      tofile="generated/" + name,
+                      n=1,
+                  )
+                  print("\n".join(list(diff)[:40]))
+
+          zip_path = gen / "SmartCar_Carrier_V1_JLCEDA_Import.zip"
+          if not zip_path.is_file():
+              print("[FAIL] generator did not emit JLCEDA import ZIP")
+              ok = False
+          else:
+              with zipfile.ZipFile(zip_path) as zf:
+                  for name in names:
+                      if name not in zf.namelist():
+                          print(f"[FAIL] ZIP missing member {name}")
+                          ok = False
+                          continue
+                      zip_bytes = lf(zf.read(name))
+                      gen_bytes = lf((gen / name).read_bytes())
+                      same = zip_bytes == gen_bytes
+                      print(f"ZIP member {name}: regenerated_match={'OK' if same else 'MISMATCH'}")
+                      ok = ok and same
+
+          for png in ("preview_schematic.png", "preview_pcb_2d.png", "preview_pcb_board_top.png"):
+              p = gen / png
+              if not p.is_file() or p.stat().st_size <= 0:
+                  print(f"[FAIL] generator did not emit non-empty {png}")
+                  ok = False
+
+          if not ok:
+              print("[FAIL] Generated PCB artifacts diverge from committed SmartCar_Carrier_V1 files.")
+              sys.exit(1)
+          print("[PASS] Generated KiCad/ZIP outputs exactly match committed files (LF-normalized).")
+          PY
+
+      - name: Run KiCad CLI DRC on regenerated board
+        run: |
+          BOARD="$SMARTCAR_PCB_OUT_DIR/smartcar_carrier_v1.kicad_pcb"
+          REPORT="$RUNNER_TEMP/kicad_drc.json"
+          rm -f "$REPORT"
+          kicad-cli pcb drc --format json -o "$REPORT" "$BOARD" || true
+          python3 - "$REPORT" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          report_path = pathlib.Path(sys.argv[1])
+          if not report_path.is_file() or report_path.stat().st_size == 0:
+              print("[FAIL] kicad-cli did not produce a DRC JSON report")
+              sys.exit(1)
+          try:
+              data = json.loads(report_path.read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"[FAIL] invalid KiCad DRC JSON report: {exc}")
+              sys.exit(1)
+
+          violations = data.get("violations") or []
+          unconnected = data.get("unconnected_items") or []
+          errors = [v for v in violations if str(v.get("severity", "error")).lower() == "error"]
+          warnings = [v for v in violations if str(v.get("severity", "")).lower() == "warning"]
+          print(f"KiCad DRC: {len(errors)} error(s), {len(warnings)} warning(s), {len(unconnected)} unconnected item(s)")
+          for item in errors[:20]:
+              print("  ERROR:", item.get("description") or item.get("type") or item)
+          for item in unconnected[:20]:
+              print("  UNCONNECTED:", item.get("description") or item.get("type") or item)
+          if warnings:
+              wdesc = [str(w.get("description") or w.get("type") or w) for w in warnings[:10]]
+              print("  WARNINGS (non-blocking):", "; ".join(wdesc))
+          sys.exit(1 if (errors or unconnected) else 0)
+          PY
+
+      - name: Verify generator left tracked files clean
+        run: |
+          test -z "$(git status --porcelain)" || { git status --short; echo "[FAIL] Generator modified tracked files"; exit 1; }
+          echo "[PASS] Working tree clean after temp-dir generation."
