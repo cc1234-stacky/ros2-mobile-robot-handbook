@@ -72,8 +72,6 @@ jobs:
   pcb-generate:
     name: PCB Generator Reproducibility & KiCad DRC
     runs-on: ubuntu-latest
-    env:
-      SMARTCAR_PCB_OUT_DIR: ${{ runner.temp }}/pcb_out
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -89,6 +87,8 @@ jobs:
           kicad-cli version
 
       - name: Regenerate PCB into temp dir and compare committed KiCad/ZIP outputs
+        env:
+          SMARTCAR_PCB_OUT_DIR: ${{ runner.temp }}/pcb_out
         run: |
           rm -rf "$SMARTCAR_PCB_OUT_DIR"
           python3 hardware/generate_smartcar_pcb.py
@@ -167,6 +167,8 @@ jobs:
           PY
 
       - name: Run KiCad CLI DRC on regenerated board
+        env:
+          SMARTCAR_PCB_OUT_DIR: ${{ runner.temp }}/pcb_out
         run: |
           BOARD="$SMARTCAR_PCB_OUT_DIR/smartcar_carrier_v1.kicad_pcb"
           REPORT="$RUNNER_TEMP/kicad_drc.json"
