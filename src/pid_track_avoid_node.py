@@ -43,6 +43,7 @@ class ControllerParams:
     line_loss_timeout_s: float = 0.50    # mask == 0 this long -> stop
     invalid_range_degrade_samples: int = 3  # consecutive no-echo -> creep speed
     invalid_range_stop_samples: int = 20    # ~1 s at 20 Hz no-echo -> full stop
+    invalid_range_creep_ratio: float = 0.30 # fraction of base_speed during creep
 
 
 class TrackAvoidController:
@@ -80,10 +81,11 @@ class TrackAvoidController:
 
         Invalid samples (no echo: NaN / inf / negative / out of bounds) are
         never treated as "clear path". After a few consecutive invalid
-        samples the returned distance degrades to the slowdown threshold so
-        the car creeps instead of cruising blind; after ~1 s of continuous
-        invalid samples it returns 0 (full stop) -- a dead/loose sensor or
-        an obstacle inside the blind zone must not be crept into forever.
+        samples the returned distance degrades inside the slowdown zone so
+        the car truly creeps (instead of hitting the >= slowdown_distance_m
+        full-cruise branch); after ~1 s of continuous invalid samples it
+        returns 0 (full stop) -- a dead/loose sensor or an obstacle inside
+        the blind zone must not be crept into forever.
         A single valid sample restores normal operation.
         """
         if math.isfinite(raw_range_m) and self.params.min_valid_range_m <= raw_range_m <= self.params.max_valid_range_m:
@@ -94,9 +96,13 @@ class TrackAvoidController:
             if self._invalid_range_streak >= self.params.invalid_range_stop_samples:
                 return 0.0
             if self._invalid_range_streak >= self.params.invalid_range_degrade_samples:
-                return self.params.slowdown_distance_m
+                ratio = max(0.0, min(0.95, self.params.invalid_range_creep_ratio))
+                span = self.params.slowdown_distance_m - self.params.safe_stop_distance_m
+                return self.params.safe_stop_distance_m + ratio * span
         if not self._range_window:
-            return self.params.slowdown_distance_m
+            ratio = max(0.0, min(0.95, self.params.invalid_range_creep_ratio))
+            span = self.params.slowdown_distance_m - self.params.safe_stop_distance_m
+            return self.params.safe_stop_distance_m + ratio * span
         return float(median(self._range_window))
 
     def compute_line_error(self, line_mask: int) -> float:
@@ -258,16 +264,19 @@ def run_self_test() -> int:
         f"linear.x = {lin6:.3f} m/s, angular.z = {ang6:+.3f} rad/s"
     )
 
-    # Case 7: Repeated invalid ultrasonic samples degrade to slowdown distance
+    # Case 7: Repeated invalid ultrasonic samples truly creep (not full speed), then stop
     ctrl.reset_state()
     ctrl.update_range(1.20)
+    dist7 = 1.20
     for _ in range(3):
         dist7 = ctrl.update_range(float("inf"))
-    assert dist7 == params.slowdown_distance_m, dist7
+    lin7_creep, _ = ctrl.compute_cmd_vel(line_mask=0b0110, filtered_distance_m=dist7)
+    assert 0.0 < lin7_creep < params.base_speed_mps * 0.5, (dist7, lin7_creep)
     for _ in range(params.invalid_range_stop_samples):
         dist7 = ctrl.update_range(float("nan"))
-    assert dist7 == 0.0, dist7  # ~1 s continuous invalid -> full stop
-    print("  [PASS] Case 7 (Invalid Range Degrade)       -> slowdown, then stop")
+    lin7_stop, ang7_stop = ctrl.compute_cmd_vel(line_mask=0b0110, filtered_distance_m=dist7)
+    assert dist7 == 0.0 and lin7_stop == 0.0 and ang7_stop == 0.0
+    print(f"  [PASS] Case 7 (Invalid Range Degrade)       -> creep {lin7_creep:.3f} m/s, then stop")
 
     # Case 8: Sustained line loss (mask == 0) stops the car
     ctrl.reset_state()
@@ -310,6 +319,11 @@ def run_ros2_node() -> None:
             self.declare_parameter("median_window_size", 5)
             self.declare_parameter("vision_fusion_weight", 0.35)
             self.declare_parameter("vision_min_confidence", 0.60)
+            self.declare_parameter("input_timeout_s", 0.30)
+            self.declare_parameter("line_loss_timeout_s", 0.50)
+            self.declare_parameter("invalid_range_degrade_samples", 3)
+            self.declare_parameter("invalid_range_stop_samples", 20)
+            self.declare_parameter("invalid_range_creep_ratio", 0.30)
 
             params = ControllerParams(
                 base_speed_mps=float(self.get_parameter("base_speed_mps").value),
@@ -322,6 +336,11 @@ def run_ros2_node() -> None:
                 median_window_size=int(self.get_parameter("median_window_size").value),
                 vision_fusion_weight=float(self.get_parameter("vision_fusion_weight").value),
                 vision_min_confidence=float(self.get_parameter("vision_min_confidence").value),
+                input_timeout_s=float(self.get_parameter("input_timeout_s").value),
+                line_loss_timeout_s=float(self.get_parameter("line_loss_timeout_s").value),
+                invalid_range_degrade_samples=int(self.get_parameter("invalid_range_degrade_samples").value),
+                invalid_range_stop_samples=int(self.get_parameter("invalid_range_stop_samples").value),
+                invalid_range_creep_ratio=float(self.get_parameter("invalid_range_creep_ratio").value),
             )
             self.controller = TrackAvoidController(params)
             self.latest_distance_m: float = params.max_valid_range_m
@@ -329,6 +348,7 @@ def run_ros2_node() -> None:
             self.latest_vision_offset: float = 0.0
             self.latest_vision_conf: float = 0.0
             self.latest_vision_target: bool = False
+            self._vision_target_latched: bool = False
             self._last_range_t = None
             self._last_ir_t = None
             self._last_vision_t = None
@@ -356,7 +376,13 @@ def run_ros2_node() -> None:
             self._last_vision_t = time.monotonic()
 
         def _on_vision_target(self, msg: Bool) -> None:
-            self.latest_vision_target = bool(msg.data)
+            flag = bool(msg.data)
+            self.latest_vision_target = flag
+            if flag:
+                self._vision_target_latched = True
+            else:
+                # Only clear the red-marker stop latch on an explicit fresh False
+                self._vision_target_latched = False
             self._last_target_t = time.monotonic()
 
         def _on_control_tick(self) -> None:
@@ -373,7 +399,11 @@ def run_ros2_node() -> None:
                 self.cmd_pub.publish(twist)
                 return
             vision_conf = self.latest_vision_conf if fresh(self._last_vision_t) else 0.0
-            vision_target = self.latest_vision_target if fresh(self._last_target_t) else False
+            # Fail-safe latch: a triggered vision stop stays latched even if
+            # the camera/vision node stalls and messages time out.
+            vision_target = self._vision_target_latched or (
+                self.latest_vision_target if fresh(self._last_target_t) else False
+            )
             lin_x, ang_z = self.controller.compute_cmd_vel(
                 self.latest_line_mask,
                 self.latest_distance_m,

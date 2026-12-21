@@ -1,7 +1,7 @@
 # Smart Mobile Robot Full-Stack Engineering Repo (Self-Designed 2-Layer PCB + OpenCV Vision + ROS 2)
 
 [![SmartCar CI](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml/badge.svg)](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml)
-[![ROS / ROS 2](https://img.shields.io/badge/ROS-Humble_%2F_Noetic-22314E?logo=ros&logoColor=white)](https://docs.ros.org/)
+[![ROS 2](https://img.shields.io/badge/ROS_2-Humble-22314E?logo=ros&logoColor=white)](https://docs.ros.org/)
 [![Ubuntu Linux](https://img.shields.io/badge/Linux-Ubuntu_22.04-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![OpenCV Vision](https://img.shields.io/badge/Vision-OpenCV_%2F_Python-5C3EE8?logo=opencv&logoColor=white)](./docs/06-vision-perception-guide.md)
 [![Custom PCB](https://img.shields.io/badge/Hardware-Self--Designed_2--Layer_PCB_(0--DRC)-00979D)](./hardware/SmartCar_Carrier_V1/)
@@ -93,7 +93,7 @@ cd ros2-mobile-robot-handbook
 python3 tests/run_all_verification.py
 ```
 
-Verifies all **20/20 unit scenarios** (control, 2D vision, UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
+Verifies all **24/24 unit scenarios** (control, 2D vision, UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
 
 ### Step 2: Build with `colcon` or Launch Full ROS 2 Stack on Ubuntu 22.04
 

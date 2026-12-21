@@ -36,14 +36,15 @@ $$\mathbf{P}_{\text{opt}} = Z_c \begin{bmatrix} \frac{u - c_x}{f_x} \\ \frac{v -
 | 模式 | 运行条件 | 核心算法 | 适用场景 |
 | :--- | :--- | :--- | :--- |
 | **模式 A（默认零权重 CPU 模式）** | 任意 Ubuntu 电脑 / 树莓派 + 普通 USB 摄像头 | 底部区域执行**地面平面射线求交（IPM）**重建真实路面与赛道；行驶基线 $\ge 4\text{ cm}$ 时提取 **ORB 特征点**并执行**双视图最小二乘中点三角化**（自动剔除视差 $< 1.5^\circ$ 或异面残差 $> 3.5\text{ cm}$ 的误匹配） | 低算力嵌入式板卡 `10 Hz` 实时稀疏/半稠密 3D 建图 |
-| **模式 B（ONNX 稠密深度模式）** | 传入 `--depth-model depth_anything_v2_vits.onnx` 或 `midas_v21_small_256.onnx` | 通过 `cv2.dnn.readNetFromONNX` 推理逐像素相对深度 $D_{\text{rel}}(u, v)$，实时结合前方 **HC-SR04 超声测距**以指数滑动平均（EMA）锚定绝对米制尺度 $s = d_{\text{cam}} / D_{\text{rel}}(u_0, v_0)$，将整幅画面稠密反投影为彩色 3D 空间点云 | 室内走廊、桌面障碍物、墙体与物体的**稠密 3D 空间建模** |
+| **模式 B（ONNX 稠密深度模式）** | 传入 `--depth-model depth_anything_v2_vits.onnx` 或 `midas_v21_small_256.onnx` | 通过 `cv2.dnn.readNetFromONNX`（`256×256` RGB ImageNet 归一化，输出假设为逆深度）推理逐像素相对深度 $D_{\text{rel}}(u, v)$，将 HC-SR04 超声光束命中点（`x=0.074 m, z=0.094 m, +4°`）投影到图像对应像素邻域采样并以 EMA 锚定尺度（`0.05~3.50 m` 有效，无新鲜锚点时在 `10 s` TTL 内沿用上次有效尺度） | 室内走廊、桌面障碍物、墙体与物体的**稠密 3D 空间建模** |
 
 ### 1.3 全局 3D 体素哈希融合与导出产物
 
 多帧扫描点云直接叠加会产生百万级冗余点与单帧飞点。本节点维护 `2.5 cm` 分辨率的三维体素哈希表 `VoxelMap3D`，对同一体素内的观测执行坐标与 RGB 增量均值融合，并仅输出命中次数 `hits >= 2` 的稳定体素：
 
-- **彩色 3D 点云产物**：[`mapping/smartcar_3d_scene_map.ply`](../mapping/smartcar_3d_scene_map.ply)（24 帧走廊扫描重建 `2,417` 个彩色 3D 体素；在注入 `±1.2%` 深度噪声与 `±5 mm` 超声噪声下，实测三维重建 **RMSE = `5.05 mm`**、绝对尺度恢复误差 **`0.29%`**）——可直接拖入 **CloudCompare / MeshLab / Open3D / Blender** 旋转查看。
+- **彩色 3D 点云产物（合成仿真）**：[`mapping/smartcar_3d_scene_map.ply`](../mapping/smartcar_3d_scene_map.ply)（24 帧合成走廊仿真重建；在注入 `±1.2%` 深度噪声与 `±5 mm` 超声噪声下，合成仿真 **RMSE ≈ `5 mm`**、尺度误差 `< 0.3%`；*非实景 ONNX 实测*）——可直接拖入 **CloudCompare / MeshLab / Open3D / Blender** 旋转查看。
 - **3D 体素表面网格**：[`mapping/smartcar_3d_voxel_map.stl`](../mapping/smartcar_3d_voxel_map.stl)（自动剔除相邻体素内部共面，输出 `10,888` 个表面三角面片，可直接导入 CAD 视图或 3D 引擎查看立体场景）。
+- **离线可视化依赖**：运行 `--demo-map` 前需安装 `pip install -r requirements-dev.txt`（含 `matplotlib`）。仓库不包含 ONNX 模型权重，需自行准备并确认输出语义（逆深度 vs 相对深度）与输入尺寸。
 
 ---
 

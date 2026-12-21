@@ -213,6 +213,11 @@ def run_ros2_vision_node() -> None:
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             self.cap.set(cv2.CAP_PROP_FPS, 30)
+            self._read_fail_count = 0
+            if not self.cap.isOpened():
+                self.get_logger().error(
+                    f"Failed to open camera /dev/video{dev_id}; lane detection & red-marker stop are offline."
+                )
 
             # Vector3.x = lane_offset [-1, 1], Vector3.y = confidence [0, 1]
             self.offset_pub = self.create_publisher(Vector3, "/vision/lane_offset", 10)
@@ -223,7 +228,13 @@ def run_ros2_vision_node() -> None:
         def _on_frame_tick(self) -> None:
             ok, bgr = self.cap.read()
             if not ok or bgr is None:
+                self._read_fail_count += 1
+                if self._read_fail_count == 1 or self._read_fail_count % 20 == 0:
+                    self.get_logger().warning(
+                        f"Camera read failed ({self._read_fail_count} consecutive frames); publishing stale=none."
+                    )
                 return
+            self._read_fail_count = 0
             h, w = bgr.shape[:2]
             roi = bgr[int(h * self.roi_top_ratio) :, :]
             gray = cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (5, 5), 0)

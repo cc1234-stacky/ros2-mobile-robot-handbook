@@ -54,6 +54,14 @@ bool estopLatched = false;
 uint8_t estopClearCount = 0;
 const uint8_t ESTOP_CLEAR_SAMPLES = 3;
 
+// Local sensor-fault protection for repeated invalid ultrasonic (-1.0) frames:
+//   - >= 3 consecutive invalid samples -> clamp forward speed to creep limit
+//   - >= 20 consecutive invalid samples (~1 s @ 20 Hz) -> local stop (reverse ok)
+uint8_t invalidRangeStreak = 0;
+const uint8_t INVALID_CREEP_SAMPLES = 3;
+const uint8_t INVALID_STOP_SAMPLES  = 20;
+const float INVALID_CREEP_MAX_MPS   = 0.08f;
+
 // Buzzer is driven from Timer1 (see setBuzzerFreq), NOT tone(): on
 // ATmega328P tone() uses Timer2, which also generates PWM on D3/D11 --
 // exactly the two motor PWM pins. Timer1 PWM pins (D9/D10) are only used
@@ -69,17 +77,26 @@ ISR(TIMER1_COMPA_vect) {
 }
 
 void setBuzzerFreq(uint16_t freqHz, unsigned long durationMs = 0) {
-  if (freqHz == buzzerFreqHz && durationMs == 0) {
+  noInterrupts();
+  uint16_t prevFreq = buzzerFreqHz;
+  interrupts();
+  if (freqHz == prevFreq && durationMs == 0) {
     return;
   }
-  buzzerFreqHz = freqHz;
   buzzerOffMs = (durationMs > 0) ? (millis() + durationMs) : 0;
   if (freqHz == 0) {
+    noInterrupts();
+    buzzerFreqHz = 0;
+    interrupts();
     digitalWrite(BEEP_PIN, LOW);
     return;
   }
   // CTC mode, prescaler 64: OCR1A = F_CPU / (2 * 64 * freq) - 1
-  OCR1A = static_cast<uint16_t>(F_CPU / (128UL * freqHz) - 1UL);
+  uint16_t ocr = static_cast<uint16_t>(F_CPU / (128UL * freqHz) - 1UL);
+  noInterrupts();
+  buzzerFreqHz = freqHz;
+  OCR1A = ocr;
+  interrupts();
 }
 
 uint8_t computeXorChecksum(const String &payload) {
@@ -177,6 +194,14 @@ void processHostVelFrame(const String &line) {
              // Note: while readings stay invalid (-1) the latch cannot clear;
              // reverse away or reset. This is intentional fail-safe behaviour.
   }
+  if (invalidRangeStreak >= INVALID_STOP_SAMPLES) {
+    if (linX > 0.0f || (linX == 0.0f && angZ != 0.0f)) {
+      applyDifferentialTwist(0.0f, 0.0f);
+      return;  // Local sensor-fault stop; reverse still allowed
+    }
+  } else if (invalidRangeStreak >= INVALID_CREEP_SAMPLES && linX > INVALID_CREEP_MAX_MPS) {
+    linX = INVALID_CREEP_MAX_MPS;  // Local creep cap on repeated no-echo
+  }
   applyDifferentialTwist(linX, angZ);
 }
 
@@ -239,18 +264,29 @@ void loop() {
   updateSafetyBuzzer(distCm);
 
   // Latched local fail-safe brake, independent of host state. Invalid
-  // readings (-1) neither set nor clear the latch.
-  if (distCm >= 0.0f && distCm <= 18.0f) {
-    estopLatched = true;
-    estopClearCount = 0;
-    applyDifferentialTwist(0.0f, 0.0f);
-  } else if (estopLatched && distCm >= 22.0f) {
-    if (++estopClearCount >= ESTOP_CLEAR_SAMPLES) {
-      estopLatched = false;
+  // readings (-1) do not clear estopLatched, and also escalate local
+  // sensor-fault protection (creep after 3 frames, stop after 20 frames).
+  if (distCm < 0.0f) {
+    if (invalidRangeStreak < 255) {
+      ++invalidRangeStreak;
+    }
+    if (invalidRangeStreak >= INVALID_STOP_SAMPLES) {
+      applyDifferentialTwist(0.0f, 0.0f);
+    }
+  } else {
+    invalidRangeStreak = 0;
+    if (distCm <= 18.0f) {
+      estopLatched = true;
+      estopClearCount = 0;
+      applyDifferentialTwist(0.0f, 0.0f);
+    } else if (estopLatched && distCm >= 22.0f) {
+      if (++estopClearCount >= ESTOP_CLEAR_SAMPLES) {
+        estopLatched = false;
+        estopClearCount = 0;
+      }
+    } else {
       estopClearCount = 0;
     }
-  } else if (distCm >= 0.0f) {
-    estopClearCount = 0;
   }
 
   char maskStr[5];

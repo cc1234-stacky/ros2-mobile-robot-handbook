@@ -23,3 +23,8 @@ pid_track_avoid_node:
     median_window_size: 5
     vision_fusion_weight: 0.35
     vision_min_confidence: 0.60
+    input_timeout_s: 0.30
+    line_loss_timeout_s: 0.50
+    invalid_range_degrade_samples: 3
+    invalid_range_stop_samples: 20
+    invalid_range_creep_ratio: 0.30

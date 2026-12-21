@@ -1,7 +1,7 @@
 # 智能循迹与多传感器避障小车全栈工程（自研双面 PCB + 视觉感知 + Linux / ROS 2 闭环控制）
 
 [![SmartCar CI](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml/badge.svg)](https://github.com/cc1234-stacky/ros2-mobile-robot-handbook/actions/workflows/ci.yml)
-[![ROS / ROS 2](https://img.shields.io/badge/ROS-Humble_%2F_Noetic-22314E?logo=ros&logoColor=white)](https://docs.ros.org/)
+[![ROS 2](https://img.shields.io/badge/ROS_2-Humble-22314E?logo=ros&logoColor=white)](https://docs.ros.org/)
 [![Ubuntu Linux](https://img.shields.io/badge/Linux-Ubuntu_22.04-E95420?logo=ubuntu&logoColor=white)](https://ubuntu.com/)
 [![OpenCV Vision](https://img.shields.io/badge/Vision-OpenCV_%2F_Python-5C3EE8?logo=opencv&logoColor=white)](./docs/06-vision-perception-guide.md)
 [![Custom PCB](https://img.shields.io/badge/Hardware-Self--Designed_2--Layer_PCB_(0--DRC)-00979D)](./hardware/SmartCar_Carrier_V1/)

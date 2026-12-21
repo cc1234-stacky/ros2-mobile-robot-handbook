@@ -114,6 +114,7 @@ class Visual3DMapper:
         self._scale_ema: Optional[float] = None
         # Voxel key (ix, iy, iz) -> [sum_x, sum_y, sum_z, sum_r, sum_g, sum_b, count]
         self._voxels: Dict[Tuple[int, int, int], List[float]] = {}
+        self._warned_full: bool = False
 
     def pixel_to_optical_ray(self, u: float, v: float) -> Tuple[float, float, float]:
         """Convert image pixel (u, v) to unit ray in camera_optical_frame (+Z fwd, +X right, +Y down)."""
@@ -267,6 +268,12 @@ class Visual3DMapper:
         key = (int(math.floor(pt.x / vs)), int(math.floor(pt.y / vs)), int(math.floor(pt.z / vs)))
         acc = self._voxels.get(key)
         if acc is None and len(self._voxels) >= self.params.max_voxels:
+            if not self._warned_full:
+                self._warned_full = True
+                sys.stderr.write(
+                    f"[WARN] Voxel map reached capacity ({self.params.max_voxels} voxels); "
+                    "new voxels are dropped to prevent OOM.\n"
+                )
             return  # map full: drop new voxels instead of OOM on long runs
         if acc is None:
             self._voxels[key] = [pt.x, pt.y, pt.z, float(pt.r), float(pt.g), float(pt.b), 1.0]
@@ -744,6 +751,13 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self._read_fail_count = 0
+            self._scale_ttl_s = 10.0
+            self._warned_no_anchor = False
+            if not self.cap.isOpened():
+                self.get_logger().error(
+                    f"Failed to open camera /dev/video{dev_id}; 3D mapping will produce no new points."
+                )
 
             self.create_subscription(Range, "/ultrasonic/range", self._on_range, 10)
             self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
@@ -777,7 +791,13 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
 
             ok, bgr = self.cap.read()
             if not ok or bgr is None:
+                self._read_fail_count += 1
+                if self._read_fail_count == 1 or self._read_fail_count % 20 == 0:
+                    self.get_logger().warning(
+                        f"Camera read failed ({self._read_fail_count} consecutive frames)."
+                    )
                 return
+            self._read_fail_count = 0
             h, w = bgr.shape[:2]
 
             if self.depth_net is not None:
@@ -793,10 +813,39 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
                 inv_depth = self.depth_net.forward().squeeze()
                 inv_depth = cv2.resize(inv_depth, (w, h), interpolation=cv2.INTER_LINEAR)
                 rel_depth = 1.0 / np.maximum(inv_depth, 1e-3)
-                if self.last_us_range is None or self._last_range_t is None or (time.monotonic() - self._last_range_t) > 1.0:
+                now_t = time.monotonic()
+                anchor_age = (now_t - self._last_range_t) if self._last_range_t is not None else float("inf")
+                scale: Optional[float] = None
+                if self.last_us_range is not None and anchor_age <= 1.0:
+                    # Project HC-SR04 beam hit (x=0.074 m, z=0.094 m, +4 deg up)
+                    # into image pixel coordinates instead of sampling the image center.
+                    cy_p, sy_p = math.cos(self.pose.yaw), math.sin(self.pose.yaw)
+                    elev = math.radians(4.0)
+                    r_us = self.last_us_range
+                    us_wx = self.pose.x + (0.074 + r_us * math.cos(elev)) * cy_p
+                    us_wy = self.pose.y + (0.074 + r_us * math.cos(elev)) * sy_p
+                    us_wz = 0.094 + r_us * math.sin(elev)
+                    proj = self.mapper.project_world_to_pixel((us_wx, us_wy, us_wz), self.pose)
+                    if proj is not None:
+                        pu, pv, _ = proj
+                        iu, iv = int(round(pu)), int(round(pv))
+                        if 0 <= iu < w and 0 <= iv < h:
+                            u0, u1 = max(0, iu - 2), min(w, iu + 3)
+                            v0, v1 = max(0, iv - 2), min(h, iv + 3)
+                            rel_sample = float(np.median(rel_depth[v0:v1, u0:u1]))
+                            scale = self.mapper.calibrate_monocular_scale(rel_sample, self.last_us_range)
+                            self._warned_no_anchor = False
+                if scale is None and self.mapper._scale_ema is not None and anchor_age <= self._scale_ttl_s:
+                    # Reuse last calibrated scale within TTL during brief open-space gaps
+                    scale = self.mapper._scale_ema
+                if scale is None:
+                    if not self._warned_no_anchor:
+                        self._warned_no_anchor = True
+                        self.get_logger().warning(
+                            "ONNX depth scale anchor unavailable/expired; skipping frame insertion."
+                        )
                     self._publish_cloud()
-                    return  # no fresh ultrasonic anchor: do not insert unscaled depth
-                scale = self.mapper.calibrate_monocular_scale(float(rel_depth[h // 2, w // 2]), self.last_us_range)
+                    return
                 for v in range(60, h, 8):
                     for u in range(0, w, 8):
                         pt = self.mapper.unproject_metric_pixel(u, v, float(rel_depth[v, u]) * scale, self.pose)

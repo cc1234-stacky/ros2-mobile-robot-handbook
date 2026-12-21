@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import math
 import sys
 from typing import Optional, Tuple
 
@@ -85,9 +86,18 @@ def encode_vel_frame(linear_x_mps: float, angular_z_radps: float) -> str:
     """
     Encode host /cmd_vel Twist into a checksummed $VEL command frame for the MCU:
       $VEL,<linear_x_mps:.3f>,<angular_z_radps:.3f>,<hex_checksum>\n
+    Non-finite values (NaN / +inf / -inf) fail safe to zero velocity.
     """
-    lin = max(-1.0, min(1.0, float(linear_x_mps)))
-    ang = max(-3.0, min(3.0, float(angular_z_radps)))
+    try:
+        lin_raw = float(linear_x_mps)
+        ang_raw = float(angular_z_radps)
+    except (TypeError, ValueError):
+        lin_raw, ang_raw = 0.0, 0.0
+    if not (math.isfinite(lin_raw) and math.isfinite(ang_raw)):
+        lin, ang = 0.0, 0.0
+    else:
+        lin = max(-1.0, min(1.0, lin_raw))
+        ang = max(-3.0, min(3.0, ang_raw))
     payload = f"VEL,{lin:.3f},{ang:.3f}"
     crc = compute_xor_checksum(payload)
     return f"${payload},{crc:02X}\n"
@@ -101,8 +111,8 @@ def make_sens_frame(dist_cm: float, ir_mask_str: str) -> str:
 
 
 def run_self_test() -> int:
-    """Execute 6 deterministic UART protocol & checksum verification scenarios."""
-    print("[SERIAL SELF-TEST] Running 6 UART protocol verification scenarios...")
+    """Execute 7 deterministic UART protocol & checksum verification scenarios."""
+    print("[SERIAL SELF-TEST] Running 7 UART protocol verification scenarios...")
 
     # Case 1: Valid nominal frame
     f1 = make_sens_frame(36.4, "0110")
@@ -138,7 +148,13 @@ def run_self_test() -> int:
     assert compute_xor_checksum(payload_v) == int(hex_v, 16)
     print(f"  [PASS] Case 6 ($VEL Command Encode)       -> {vel_frame.strip()}")
 
-    print("[SERIAL SELF-TEST] All 6/6 UART protocol scenarios passed successfully.")
+    # Case 7: Non-finite /cmd_vel (NaN / Inf) must fail safe to zero velocity
+    for bad_lin, bad_ang in [(float("nan"), 0.0), (float("inf"), -0.5), (0.2, float("-inf"))]:
+        bad_frame = encode_vel_frame(bad_lin, bad_ang)
+        assert bad_frame.startswith("$VEL,0.000,0.000,"), bad_frame
+    print("  [PASS] Case 7 (NaN/Inf $VEL Fail-Safe)    -> $VEL,0.000,0.000,*")
+
+    print("[SERIAL SELF-TEST] All 7/7 UART protocol scenarios passed successfully.")
     return 0
 
 
@@ -193,6 +209,7 @@ def run_ros2_serial_bridge() -> None:
                 r_msg.header.stamp = self.get_clock().now().to_msg()
                 r_msg.header.frame_id = "ultrasonic_link"
                 r_msg.radiation_type = Range.ULTRASOUND
+                r_msg.field_of_view = 0.26  # ~15 deg HC-SR04 beam cone
                 r_msg.min_range = 0.02
                 r_msg.max_range = 4.00
                 # Invalid (no echo) is published as NaN (sensor fault /
