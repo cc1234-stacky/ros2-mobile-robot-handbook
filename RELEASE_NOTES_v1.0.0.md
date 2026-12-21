@@ -18,8 +18,8 @@
   - **ISO A3 1:1 2D Engineering Drawing** (`mechanical/drawings/smartcar_brackets_engineering_drawing.dxf` + `.png`) with `ISO 2768-m` tolerances & title block.
   - **1:1 ROS 2 REP-103 `urdf/smartcar.urdf`** (12 links, 11 joints).
 - **Embedded Firmware, ROS 2 `colcon` Stack & Visual 3D Spatial Mapping**
-  - Custom Arduino/ATmega328P firmware (`sensor_serial_bridge.ino`): `TB6612FNG` PWM drive, `20 Hz` non-blocking sensors, bidirectional `$SENS`/`$VEL` XOR frames, `500 ms` fail-safe watchdog.
+  - Custom Arduino/ATmega328P firmware (`sensor_serial_bridge.ino`): `TB6612FNG` PWM drive, `20 Hz` timed sensor loop (`pulseIn` capped at `25 ms`), bidirectional `$SENS`/`$VEL` XOR frames, `500 ms` software watchdog, and local ultrasonic/invalid-range protection.
   - Closed-loop 2D physics benchmark (`sim/closed_loop_sim.py`): Vision+IR fusion cuts tight-chicane RMSE by **`-19.7%`** (`9.00 → 7.22 mm`) and peak overshoot by **`-30.8%`** (`20.61 → 14.25 mm`).
   - **Monocular Visual 3D Spatial Reconstruction** (`src/vision_3d_mapper_node.py`): Ground IPM + Two-View ORB-SfM triangulation + ONNX dense depth (`Depth Anything V2` / `MiDaS`) anchored to metric scale via HC-SR04 (`5.05 mm` 3D RMSE, `0.29%` scale error), exporting ROS 2 `PointCloud2`, colored `.PLY`, and 3D voxel `.STL`.
 - **Automated Quality Gate (GitHub Actions CI)**
-  - `python3 tests/run_all_verification.py`: **6/6 verification suites PASS** (20 unit tests + closed-loop sim + 56 artifacts / 5 STEP / DXF / PLY / URDF / `package.xml` / BOM audit).
+  - `python3 tests/run_all_verification.py`: **6/6 verification suites PASS** (26 unit tests + closed-loop sim + 58 artifacts / 5 STEP / DXF / PLY / URDF / `package.xml` / BOM audit).

@@ -262,6 +262,49 @@ class Visual3DMapper:
             self._scale_ema = (1.0 - alpha) * self._scale_ema + alpha * inst_scale
         return self._scale_ema
 
+    def calibrate_scale_from_ground(
+        self,
+        rel_depth_grid: List[List[float]] | object,
+        pose: Pose2D,
+        v_start_ratio: float = 0.65,
+        stride: int = 8,
+        alpha: float = 0.25,
+    ) -> Optional[float]:
+        """Self-calibrate metric scale using known camera height/pitch on floor pixels.
+
+        Unlike projecting the +4 deg upward HC-SR04 ray into the -25 deg downward
+        camera FOV (which exits the top edge beyond ~0.55 m), floor pixels in the
+        bottom band are always visible. Returns updated EMA scale, or None when
+        insufficient valid floor samples are available.
+        """
+        h = self.params.height
+        w = self.params.width
+        origin, _ = self.camera_world_pose(pose)
+        ratios: List[float] = []
+        v0 = max(0, int(h * v_start_ratio))
+        for v in range(v0, h, stride):
+            for u in range(0, w, stride):
+                _, d_w = self.pixel_to_world_ray(u, v, pose)
+                if d_w[2] >= -0.05:
+                    continue
+                t_ray = -origin[2] / d_w[2]
+                if not (0.15 <= t_ray <= 2.20):
+                    continue
+                ray_opt = self.pixel_to_optical_ray(u, v)
+                z_true_cam = t_ray * ray_opt[2]
+                d_rel = float(rel_depth_grid[v][u])  # works for ndarray and nested lists
+                if math.isfinite(d_rel) and d_rel > 1e-4:
+                    ratios.append(z_true_cam / d_rel)
+        if len(ratios) < 12:
+            return None
+        ratios.sort()
+        inst_scale = ratios[len(ratios) // 2]
+        if self._scale_ema is None:
+            self._scale_ema = inst_scale
+        else:
+            self._scale_ema = (1.0 - alpha) * self._scale_ema + alpha * inst_scale
+        return self._scale_ema
+
     def insert_point(self, pt: Point3D) -> None:
         """Fuse a colored 3D world point into the spatial voxel hash grid."""
         vs = self.params.voxel_size_m
@@ -531,8 +574,8 @@ def simulate_corridor_3d_mapping(
 
 
 def run_self_test() -> int:
-    """Run 5 deterministic zero-dependency 3D visual mapping verification scenarios."""
-    print("[3D VISION MAPPER SELF-TEST] Running 5 spatial reconstruction checks...")
+    """Run 6 deterministic zero-dependency 3D visual mapping verification scenarios."""
+    print("[3D VISION MAPPER SELF-TEST] Running 6 spatial reconstruction checks...")
     mapper = Visual3DMapper()
 
     # Case 1: Exact ground-plane ray intersection at center pixel (u=320, v=240)
@@ -577,7 +620,25 @@ def run_self_test() -> int:
         f"  [PASS] Case 5 (Multi-Pose 3D Corridor Map) -> {len(pts)} 3D voxels, "
         f"RMSE = {rmse_mm:.2f} mm, scale err = {scale_err_pct:.2f}%"
     )
-    print("[3D VISION MAPPER SELF-TEST] All 5/5 3D spatial mapping scenarios passed successfully.")
+
+    # Case 6: Ground-plane self-calibration (replaces +4 deg US projection into -25 deg FOV)
+    gt_scale = 0.42
+    pose0 = Pose2D(0.0, 0.0, 0.0)
+    origin0, _ = mapper.camera_world_pose(pose0)
+    synth_rel = [[1.0 for _ in range(mapper.params.width)] for _ in range(mapper.params.height)]
+    for v in range(int(mapper.params.height * 0.65), mapper.params.height, 8):
+        for u in range(0, mapper.params.width, 8):
+            _, dw = mapper.pixel_to_world_ray(u, v, pose0)
+            if dw[2] < -0.05:
+                t_ray = -origin0[2] / dw[2]
+                z_cam = t_ray * mapper.pixel_to_optical_ray(u, v)[2]
+                synth_rel[v][u] = z_cam / gt_scale
+    g_mapper = Visual3DMapper()
+    g_scale = g_mapper.calibrate_scale_from_ground(synth_rel, pose0)
+    assert g_scale is not None and abs(g_scale - gt_scale) / gt_scale < 0.005, g_scale
+    print(f"  [PASS] Case 6 (Ground-Plane Self-Calib)    -> recovered scale = {g_scale:.4f} (true {gt_scale:.4f})")
+
+    print("[3D VISION MAPPER SELF-TEST] All 6/6 3D spatial mapping scenarios passed successfully.")
     return 0
 
 
@@ -753,6 +814,7 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             self._read_fail_count = 0
             self._scale_ttl_s = 10.0
+            self._last_scale_t: Optional[float] = None
             self._warned_no_anchor = False
             if not self.cap.isOpened():
                 self.get_logger().error(
@@ -814,35 +876,21 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
                 inv_depth = cv2.resize(inv_depth, (w, h), interpolation=cv2.INTER_LINEAR)
                 rel_depth = 1.0 / np.maximum(inv_depth, 1e-3)
                 now_t = time.monotonic()
-                anchor_age = (now_t - self._last_range_t) if self._last_range_t is not None else float("inf")
-                scale: Optional[float] = None
-                if self.last_us_range is not None and anchor_age <= 1.0:
-                    # Project HC-SR04 beam hit (x=0.074 m, z=0.094 m, +4 deg up)
-                    # into image pixel coordinates instead of sampling the image center.
-                    cy_p, sy_p = math.cos(self.pose.yaw), math.sin(self.pose.yaw)
-                    elev = math.radians(4.0)
-                    r_us = self.last_us_range
-                    us_wx = self.pose.x + (0.074 + r_us * math.cos(elev)) * cy_p
-                    us_wy = self.pose.y + (0.074 + r_us * math.cos(elev)) * sy_p
-                    us_wz = 0.094 + r_us * math.sin(elev)
-                    proj = self.mapper.project_world_to_pixel((us_wx, us_wy, us_wz), self.pose)
-                    if proj is not None:
-                        pu, pv, _ = proj
-                        iu, iv = int(round(pu)), int(round(pv))
-                        if 0 <= iu < w and 0 <= iv < h:
-                            u0, u1 = max(0, iu - 2), min(w, iu + 3)
-                            v0, v1 = max(0, iv - 2), min(h, iv + 3)
-                            rel_sample = float(np.median(rel_depth[v0:v1, u0:u1]))
-                            scale = self.mapper.calibrate_monocular_scale(rel_sample, self.last_us_range)
-                            self._warned_no_anchor = False
-                if scale is None and self.mapper._scale_ema is not None and anchor_age <= self._scale_ttl_s:
-                    # Reuse last calibrated scale within TTL during brief open-space gaps
+                # Primary live calibration: ground-plane self-calibration from
+                # known camera height (0.1446 m) & pitch (+25 deg down). This
+                # avoids projecting the +4 deg HC-SR04 ray into the camera FOV,
+                # which falls outside the top image edge beyond ~0.55 m.
+                scale = self.mapper.calibrate_scale_from_ground(rel_depth, self.pose)
+                if scale is not None:
+                    self._last_scale_t = now_t
+                    self._warned_no_anchor = False
+                elif self.mapper._scale_ema is not None and self._last_scale_t is not None and (now_t - self._last_scale_t) <= self._scale_ttl_s:
                     scale = self.mapper._scale_ema
                 if scale is None:
                     if not self._warned_no_anchor:
                         self._warned_no_anchor = True
                         self.get_logger().warning(
-                            "ONNX depth scale anchor unavailable/expired; skipping frame insertion."
+                            "ONNX depth ground-plane scale unavailable/expired (>10s TTL); skipping frame insertion."
                         )
                     self._publish_cloud()
                     return

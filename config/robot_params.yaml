@@ -28,3 +28,4 @@ pid_track_avoid_node:
     invalid_range_degrade_samples: 3
     invalid_range_stop_samples: 20
     invalid_range_creep_ratio: 0.30
+    vision_clear_samples: 3

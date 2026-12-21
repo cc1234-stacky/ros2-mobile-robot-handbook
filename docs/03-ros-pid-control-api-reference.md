@@ -50,6 +50,12 @@
 | `median_window_size` | `int` | `5` | 帧 | 超声测距滑动中值滤波窗口大小（推荐奇数 `3` 或 `5`） |
 | `vision_fusion_weight` | `double` | `0.35` | - | 视觉前瞻偏差与红外偏差的加权融合系数（取值 `[0.0, 1.0]`；设为 `0.0` 可切为纯红外模式） |
 | `vision_min_confidence` | `double` | `0.60` | - | 视觉置信度下限阈值；低于此值时自动安全回退至四路红外循迹 |
+| `input_timeout_s` | `double` | `0.30` | `s` | 超声或红外输入超过该时间未更新时 fail-safe 停车 |
+| `line_loss_timeout_s` | `double` | `0.50` | `s` | 四路红外持续 `mask == 0` 超过该时间则停车 |
+| `invalid_range_degrade_samples` | `int` | `3` | 帧 | 连续无效超声读数达该帧数后进入蠕行速度 |
+| `invalid_range_stop_samples` | `int` | `20` | 帧 | 连续无效超声读数达该帧数（约 `1 s @ 20 Hz`）后停车 |
+| `invalid_range_creep_ratio` | `double` | `0.30` | - | 蠕行阶段目标距离在 `[safe_stop, slowdown]` 区间内的比例 |
+| `vision_clear_samples` | `int` | `3` | 帧 | 红标停车锁存后需连续收到明确 `False` 的帧数方可解除 |
 
 ---
 

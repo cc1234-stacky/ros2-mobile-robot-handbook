@@ -44,6 +44,7 @@ class ControllerParams:
     invalid_range_degrade_samples: int = 3  # consecutive no-echo -> creep speed
     invalid_range_stop_samples: int = 20    # ~1 s at 20 Hz no-echo -> full stop
     invalid_range_creep_ratio: float = 0.30 # fraction of base_speed during creep
+    vision_clear_samples: int = 3           # consecutive False frames to clear stop latch
 
 
 class TrackAvoidController:
@@ -66,6 +67,8 @@ class TrackAvoidController:
         self._last_valid_error: float = 0.0
         self._invalid_range_streak: int = 0
         self._line_loss_s: float = 0.0
+        self._vision_target_latched: bool = False
+        self._vision_clear_streak: int = 0
 
     def reset_state(self) -> None:
         """Reset filter window and PID internal states."""
@@ -75,6 +78,24 @@ class TrackAvoidController:
         self._last_valid_error = 0.0
         self._invalid_range_streak = 0
         self._line_loss_s = 0.0
+        self._vision_target_latched = False
+        self._vision_clear_streak = 0
+
+    def update_vision_target(self, detected: bool) -> bool:
+        """Latch red-marker stop; require consecutive explicit False frames to clear."""
+        if detected:
+            self._vision_target_latched = True
+            self._vision_clear_streak = 0
+        elif self._vision_target_latched:
+            self._vision_clear_streak += 1
+            if self._vision_clear_streak >= max(1, self.params.vision_clear_samples):
+                self._vision_target_latched = False
+                self._vision_clear_streak = 0
+        return self._vision_target_latched
+
+    @property
+    def vision_target_latched(self) -> bool:
+        return self._vision_target_latched
 
     def update_range(self, raw_range_m: float) -> float:
         """Push a new ultrasonic sample (meters) and return the median-filtered distance.
@@ -186,7 +207,7 @@ class TrackAvoidController:
 
 def run_self_test() -> int:
     """Execute deterministic closed-loop verification cases."""
-    print("[SELF-TEST] Running 8 closed-loop verification scenarios...")
+    print("[SELF-TEST] Running 9 closed-loop verification scenarios...")
     params = ControllerParams()
     ctrl = TrackAvoidController(params)
 
@@ -286,7 +307,23 @@ def run_self_test() -> int:
     assert lin8 == 0.0 and ang8 == 0.0
     print("  [PASS] Case 8 (Line-Loss Timeout Stop)      -> linear.x = 0.000 m/s")
 
-    print("[SELF-TEST] All 8/8 verification scenarios passed successfully.")
+    # Case 9: Red-marker stop latch resists timeout and single-frame flicker
+    ctrl.reset_state()
+    assert ctrl.update_vision_target(True) is True
+    # Single False flicker must NOT clear the latch
+    assert ctrl.update_vision_target(False) is True
+    lin9a, ang9a = ctrl.compute_cmd_vel(0b0110, 1.20, vision_target_stop=ctrl.vision_target_latched)
+    assert lin9a == 0.0 and ang9a == 0.0
+    # Timeout (no update calls) keeps latch asserted
+    assert ctrl.vision_target_latched is True
+    # Remaining explicit False frames clear the latch
+    assert ctrl.update_vision_target(False) is True
+    assert ctrl.update_vision_target(False) is False
+    lin9b, _ = ctrl.compute_cmd_vel(0b0110, 1.20, vision_target_stop=ctrl.vision_target_latched)
+    assert abs(lin9b - params.base_speed_mps) < 1e-3
+    print("  [PASS] Case 9 (Vision Stop Latch Debounce)  -> latched on flicker, cleared after 3 False")
+
+    print("[SELF-TEST] All 9/9 verification scenarios passed successfully.")
     return 0
 
 
@@ -324,6 +361,7 @@ def run_ros2_node() -> None:
             self.declare_parameter("invalid_range_degrade_samples", 3)
             self.declare_parameter("invalid_range_stop_samples", 20)
             self.declare_parameter("invalid_range_creep_ratio", 0.30)
+            self.declare_parameter("vision_clear_samples", 3)
 
             params = ControllerParams(
                 base_speed_mps=float(self.get_parameter("base_speed_mps").value),
@@ -341,6 +379,7 @@ def run_ros2_node() -> None:
                 invalid_range_degrade_samples=int(self.get_parameter("invalid_range_degrade_samples").value),
                 invalid_range_stop_samples=int(self.get_parameter("invalid_range_stop_samples").value),
                 invalid_range_creep_ratio=float(self.get_parameter("invalid_range_creep_ratio").value),
+                vision_clear_samples=int(self.get_parameter("vision_clear_samples").value),
             )
             self.controller = TrackAvoidController(params)
             self.latest_distance_m: float = params.max_valid_range_m
@@ -348,7 +387,6 @@ def run_ros2_node() -> None:
             self.latest_vision_offset: float = 0.0
             self.latest_vision_conf: float = 0.0
             self.latest_vision_target: bool = False
-            self._vision_target_latched: bool = False
             self._last_range_t = None
             self._last_ir_t = None
             self._last_vision_t = None
@@ -378,11 +416,7 @@ def run_ros2_node() -> None:
         def _on_vision_target(self, msg: Bool) -> None:
             flag = bool(msg.data)
             self.latest_vision_target = flag
-            if flag:
-                self._vision_target_latched = True
-            else:
-                # Only clear the red-marker stop latch on an explicit fresh False
-                self._vision_target_latched = False
+            self.controller.update_vision_target(flag)
             self._last_target_t = time.monotonic()
 
         def _on_control_tick(self) -> None:
@@ -401,7 +435,7 @@ def run_ros2_node() -> None:
             vision_conf = self.latest_vision_conf if fresh(self._last_vision_t) else 0.0
             # Fail-safe latch: a triggered vision stop stays latched even if
             # the camera/vision node stalls and messages time out.
-            vision_target = self._vision_target_latched or (
+            vision_target = self.controller.vision_target_latched or (
                 self.latest_vision_target if fresh(self._last_target_t) else False
             )
             lin_x, ang_z = self.controller.compute_cmd_vel(
