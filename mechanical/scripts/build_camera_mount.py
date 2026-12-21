@@ -94,3 +94,11 @@ part = bp.part
 part.label = "camera_25deg_pitch_mount"
 part.color = Color(0.22, 0.62, 0.44)
 result = part
+
+if __name__ == "__main__":
+    # Regenerate STEP/STL next to the other mechanical artifacts.
+    import os
+    _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    export_step(part, os.path.join(_out, "camera_25deg_pitch_mount.step"))
+    export_stl(part, os.path.join(_out, "camera_25deg_pitch_mount.stl"))
+    print("exported camera_25deg_pitch_mount.step/.stl")

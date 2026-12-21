@@ -28,7 +28,12 @@ from typing import Dict, List, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 
-OUT_DIR = r"d:\反重力\hardware\SmartCar_Carrier_V1"
+# Output next to this script (repo-relative, works on any machine/OS).
+# Override with SMARTCAR_PCB_OUT_DIR if needed.
+OUT_DIR = os.environ.get(
+    "SMARTCAR_PCB_OUT_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "SmartCar_Carrier_V1"),
+)
 BOARD_W = 100.0  # mm (JLCPCB <= 100x100mm standard proofing size)
 BOARD_H = 70.0   # mm
 
@@ -604,6 +609,12 @@ def build_routing(comps: List[CompDef]) -> Tuple[List[TraceSeg], List[ViaDef]]:
     add_path([p("U1", "2"), (31.0, 21.8), (37.5, 21.8), (37.5, 31.5)], 0.55, "B.Cu", "GND")
     add_path([p("U2", "4"), (51.5, p("U2", "4")[1]), (51.5, 22.76), p("U2", "29")], 0.50, "B.Cu", "GND")
     add_path([p("TP3", "1"), (54.0, 62.0)], 0.50, "B.Cu", "GND")
+    # U3.9 (TB6612 logic GND) sits at X=30.12, inside the PGND pour region and
+    # outside the GND pour (X >= 36.8): without this trace the pad is isolated
+    # (zone clearance cuts it out of the PGND pour). Route it to the GND pour.
+    add_path(
+        [p("U3", "9"), (p("U3", "9")[0], 66.5), (38.0, 66.5)], 0.55, "B.Cu", "GND"
+    )  # detour below the B.Cu +5V bus (X=35.8, Y 48.73-65)
 
     # =========================================================================
     # D. MOTOR CONTROL SIGNALS (U2 <-> U3, 100% PLANAR ZERO CROSSINGS!)
@@ -791,6 +802,31 @@ def verify_design(comps: List[CompDef], segs: List[TraceSeg], vias: List[ViaDef]
     for net, cnt in net_pad_counts.items():
         if cnt >= 2 and net not in routed_nets:
             errors.append(f"UNROUTED_NET: {net} ({cnt} pads)")
+
+    # 6. Every pad must actually connect: touched by a same-net trace/via, or
+    # inside its own B.Cu pour region (PGND X 1.8-34, GND X 36.8-98.2).
+    # (Previously only "net has some trace" was checked, which missed the
+    # isolated U3.9 GND pad.)
+    pours = {"PGND": (1.8, 34.0), "GND": (36.8, 98.2)}
+    for r, pn, px, py, prad, pnet, players in all_pads:
+        if not pnet:
+            continue
+        if pnet in pours and "B.Cu" in players:
+            x0, x1 = pours[pnet]
+            if x0 <= px <= x1 and 1.8 <= py <= 68.2:
+                continue
+        connected = False
+        for seg in segs:
+            if seg.net == pnet and seg.layer in players and _pt_seg_dist(px, py, seg.x1, seg.y1, seg.x2, seg.y2) <= prad + seg.width / 2.0:
+                connected = True
+                break
+        if not connected:
+            for v in vias:
+                if v.net == pnet and math.hypot(v.x - px, v.y - py) <= prad + v.size / 2.0:
+                    connected = True
+                    break
+        if not connected:
+            errors.append(f"UNCONNECTED_PAD: {r}.{pn} [{pnet}] at ({px:.2f},{py:.2f})")
 
     if errors:
         print(f"[STRICT DRC FAILED] {len(errors)} violation(s):")
@@ -1137,6 +1173,10 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\consola.ttf",
         r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
     ]:
         if os.path.exists(p):
             try:

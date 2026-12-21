@@ -33,7 +33,8 @@ const int PIN_BIN1 = A1;
 const int PIN_BIN2 = A0;
 
 // ---- Kinematics & Timing Constants ----
-const float WHEEL_BASE_M            = 0.16f;
+// Wheel track (left/right wheel centre distance). Must match URDF/CAD: 145 mm.
+const float WHEEL_BASE_M            = 0.145f;
 const float MAX_WHEEL_SPEED_MPS     = 0.45f;
 const float RIGHT_PWM_COMPENSATION  = 1.00f; // Adjust if open-loop straight drive drifts
 const unsigned long SAMPLE_MS       = 50UL;  // 20 Hz non-blocking scheduler
@@ -42,6 +43,44 @@ const unsigned long CMD_WATCHDOG_MS = 500UL; // Auto-stop motors if host UART dr
 unsigned long lastSampleMs = 0;
 unsigned long lastCmdRxMs  = 0;
 String rxBuffer            = "";
+
+// Latched emergency stop: set when a valid ultrasonic reading is <= 18 cm.
+// While latched, forward and in-place-turn $VEL commands are ignored
+// (reverse is allowed so the
+// car can back away). Clears only after ESTOP_CLEAR_SAMPLES consecutive valid
+// readings >= 22 cm, so a host command cannot override the brake between
+// 50 ms samples.
+bool estopLatched = false;
+uint8_t estopClearCount = 0;
+const uint8_t ESTOP_CLEAR_SAMPLES = 3;
+
+// Buzzer is driven from Timer1 (see setBuzzerFreq), NOT tone(): on
+// ATmega328P tone() uses Timer2, which also generates PWM on D3/D11 --
+// exactly the two motor PWM pins. Timer1 PWM pins (D9/D10) are only used
+// as digital direction outputs here (no analogWrite/Servo on D9/D10), so
+// Timer1 is free. D8 is not a Timer1 OC pin: the ISR software-toggles it.
+volatile uint16_t buzzerFreqHz = 0;
+unsigned long buzzerOffMs = 0;  // 0 = sound until changed
+
+ISR(TIMER1_COMPA_vect) {
+  if (buzzerFreqHz > 0) {
+    digitalWrite(BEEP_PIN, !digitalRead(BEEP_PIN));
+  }
+}
+
+void setBuzzerFreq(uint16_t freqHz, unsigned long durationMs = 0) {
+  if (freqHz == buzzerFreqHz && durationMs == 0) {
+    return;
+  }
+  buzzerFreqHz = freqHz;
+  buzzerOffMs = (durationMs > 0) ? (millis() + durationMs) : 0;
+  if (freqHz == 0) {
+    digitalWrite(BEEP_PIN, LOW);
+    return;
+  }
+  // CTC mode, prescaler 64: OCR1A = F_CPU / (2 * 64 * freq) - 1
+  OCR1A = static_cast<uint16_t>(F_CPU / (128UL * freqHz) - 1UL);
+}
 
 uint8_t computeXorChecksum(const String &payload) {
   uint8_t crc = 0;
@@ -58,21 +97,28 @@ float readUltrasonicCm() {
   delayMicroseconds(12);
   digitalWrite(TRIG_PIN, LOW);
 
-  // 25,000 us timeout (~4.25 m) guarantees non-blocking 20 Hz control loop
+  // NOTE: pulseIn() blocks for up to 25 ms on timeout (half the 50 ms sample
+  // period); the loop is therefore not strictly non-blocking.
+  // Timeout means "no echo": either nothing within ~4 m or the sensor/wiring
+  // failed -- the two are indistinguishable. Report -1.0 (invalid) instead of
+  // pretending the path is clear at 400 cm; the host degrades speed on
+  // repeated invalid samples (see pid_track_avoid_node.update_range).
   unsigned long durationUs = pulseIn(ECHO_PIN, HIGH, 25000UL);
   if (durationUs == 0) {
-    return 400.0f;
+    return -1.0f;
   }
   return durationUs * 0.017f;
 }
 
 void updateSafetyBuzzer(float distCm) {
-  if (distCm <= 18.0f) {
-    tone(BEEP_PIN, 2000);     // High-frequency emergency stop alert
+  if (distCm < 0.0f) {
+    setBuzzerFreq(0);
+  } else if (distCm <= 18.0f) {
+    setBuzzerFreq(2000);        // High-frequency emergency stop alert
   } else if (distCm <= 40.0f) {
-    tone(BEEP_PIN, 600, 35);  // Low-frequency proximity chirp
+    setBuzzerFreq(600, 35);     // Low-frequency proximity chirp
   } else {
-    noTone(BEEP_PIN);
+    setBuzzerFreq(0);
   }
 }
 
@@ -124,8 +170,14 @@ void processHostVelFrame(const String &line) {
   }
   float linX = payload.substring(c1 + 1, c2).toFloat();
   float angZ = payload.substring(c2 + 1).toFloat();
-  applyDifferentialTwist(linX, angZ);
   lastCmdRxMs = millis();
+  if (estopLatched && (linX > 0.0f || (linX == 0.0f && angZ != 0.0f))) {
+    return;  // Latched e-stop: forward / in-place turn refused (turning can
+             // sweep the chassis into the obstacle); reverse stays allowed.
+             // Note: while readings stay invalid (-1) the latch cannot clear;
+             // reverse away or reset. This is intentional fail-safe behaviour.
+  }
+  applyDifferentialTwist(linX, angZ);
 }
 
 void pollHostUart() {
@@ -159,10 +211,23 @@ void setup() {
   pinMode(PIN_BIN1, OUTPUT);
   pinMode(PIN_BIN2, OUTPUT);
   applyDifferentialTwist(0.0f, 0.0f);
+
+  // Timer1 CTC @ prescaler 64 for the buzzer (keeps Timer2 PWM on D3/D11
+  // for the motors untouched; do not call tone()/noTone() in this sketch).
+  noInterrupts();
+  TCCR1A = 0;
+  TCCR1B = (1 << WGM12) | (1 << CS11) | (1 << CS10);
+  TCNT1 = 0;
+  OCR1A = 124;
+  TIMSK1 = (1 << OCIE1A);
+  interrupts();
 }
 
 void loop() {
   pollHostUart();
+  if (buzzerOffMs != 0 && millis() >= buzzerOffMs) {
+    setBuzzerFreq(0);
+  }
 
   unsigned long nowMs = millis();
   if (nowMs - lastSampleMs < SAMPLE_MS) {
@@ -173,9 +238,19 @@ void loop() {
   float distCm = readUltrasonicCm();
   updateSafetyBuzzer(distCm);
 
-  // Local fail-safe brake if ultrasonic sees critical obstacle regardless of host state
-  if (distCm <= 18.0f) {
+  // Latched local fail-safe brake, independent of host state. Invalid
+  // readings (-1) neither set nor clear the latch.
+  if (distCm >= 0.0f && distCm <= 18.0f) {
+    estopLatched = true;
+    estopClearCount = 0;
     applyDifferentialTwist(0.0f, 0.0f);
+  } else if (estopLatched && distCm >= 22.0f) {
+    if (++estopClearCount >= ESTOP_CLEAR_SAMPLES) {
+      estopLatched = false;
+      estopClearCount = 0;
+    }
+  } else if (distCm >= 0.0f) {
+    estopClearCount = 0;
   }
 
   char maskStr[5];

@@ -24,7 +24,7 @@ This repository delivers a **complete, end-to-end robotics engineering stack and
 
 ![SmartCar Closed-Loop Mission Demo](./docs/assets/smartcar_closed_loop_demo.gif)
 
-On a tight `R = 0.26 m` chicane (`config/robot_params.yaml` defaults + 50 ms UART latency), **Vision Look-Ahead + IR Fusion** cuts tracking RMSE from **`9.00 mm` to `7.22 mm` (`-19.7%`)** and peak overshoot from **`20.61 mm` to `14.25 mm` (`-30.8%`)** vs. pure IR PID, while seamlessly falling back to IR in sunlight glare, rejecting 5 cm sonar spikes via 5-frame median filtering, braking for obstacles, and stopping on red markers.
+On a tight `R = 0.26 m` chicane (`config/robot_params.yaml` defaults + 50 ms UART latency), **Vision Look-Ahead + IR Fusion** cuts simulated tracking RMSE from **`8.02 mm` to `6.74 mm` (`-15.9%`)** and peak overshoot from **`17.19 mm` to `12.69 mm` (`-26.2%`)** (synthetic-track simulation, not on-car measurement) vs. pure IR PID, while seamlessly falling back to IR in sunlight glare, rejecting 5 cm sonar spikes via 5-frame median filtering, braking for obstacles, and stopping on red markers.
 
 <details>
 <summary><b>Click to expand 4-Panel Engineering Benchmark (Trajectory / Lateral Error / Sonar Filter / Glare Fallback)</b></summary>

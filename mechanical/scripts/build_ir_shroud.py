@@ -53,3 +53,11 @@ part = bp.part
 part.label = "ir_4ch_light_shroud"
 part.color = Color(0.24, 0.28, 0.34)
 result = part
+
+if __name__ == "__main__":
+    # Regenerate STEP/STL next to the other mechanical artifacts.
+    import os
+    _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    export_step(part, os.path.join(_out, "ir_4ch_light_shroud.step"))
+    export_stl(part, os.path.join(_out, "ir_4ch_light_shroud.stl"))
+    print("exported ir_4ch_light_shroud.step/.stl")

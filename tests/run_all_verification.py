@@ -3,9 +3,9 @@
 One-Command Automated Regression, Closed-Loop Sim, 3D Visual Mapping & Engineering-Artifact Suite.
 
 Runs in < 2 seconds using Python stdlib only (executed automatically by GitHub Actions CI):
-  1. Multimodal PID & obstacle avoidance controller self-test (6 scenarios)
+  1. Multimodal PID & obstacle avoidance controller self-test (8 scenarios)
   2. Monocular OpenCV 2D vision perception self-test (4 scenarios)
-  3. Bidirectional UART $SENS / $VEL XOR protocol self-test (5 scenarios)
+  3. Bidirectional UART $SENS / $VEL XOR protocol self-test (6 scenarios)
   4. 2D differential-drive closed-loop kinematic simulation benchmark
   5. Monocular visual 3D spatial reconstruction & metric triangulation self-test (5 scenarios)
   6. Full PCB, Mechanical CAD (STEP + DXF), Visual 3D Map (PLY/STL), ROS 2 URDF/Pkg, BOM & Docs audit
@@ -147,6 +147,23 @@ def check_repo_artifacts() -> bool:
     print(f"  [PASS] All {len(step_files)} ISO-10303-21 STEP solids + 2D DXF blueprint + 3D PLY/STL map verified.")
     print(f"  [PASS] ROS 2 URDF verified: {len(links)} links, {len(joints)} joints (REP-103).")
     print(f"  [PASS] ROS 2 package.xml (format 3) & BOM.csv verified: {len(rows)} line items, {total_qty} total parts.")
+
+    # 6. Cross-file geometry consistency (firmware/sim must match URDF/CAD)
+    def read(rel):
+        with open(os.path.join(REPO_ROOT, rel), encoding="utf-8") as f:
+            return f.read()
+    checks = [
+        ("firmware wheel track 0.145", "WHEEL_BASE_M            = 0.145f" in read("firmware/sensor_serial_bridge/sensor_serial_bridge.ino")),
+        ("sim IR offset 0.062", "IR_OFFSET_X_M = 0.062" in read("sim/closed_loop_sim.py")),
+        ("sim US offset 0.074", "US_OFFSET_X_M = 0.074" in read("sim/closed_loop_sim.py")),
+        ("no tone() in firmware", "tone(BEEP" not in read("firmware/sensor_serial_bridge/sensor_serial_bridge.ino")),
+        ("no hardcoded Windows paths in scripts", "d:\\" not in read("hardware/generate_smartcar_pcb.py") and "d:\\" not in read("mechanical/scripts/build_full_assembly.py")),
+    ]
+    for name, ok in checks:
+        if not ok:
+            print(f"  [FAIL] Consistency check: {name}")
+            return False
+    print("  [PASS] Cross-file geometry / safety consistency verified.")
     return True
 
 
@@ -162,7 +179,7 @@ def main() -> int:
     ]
     print("\n============================================================")
     if all(results):
-        print("[ALL CHECKS PASSED] 6/6 verification suites succeeded (20 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).")
+        print("[ALL CHECKS PASSED] 6/6 verification suites succeeded (23 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).")
         return 0
     print("[VERIFICATION FAILED] One or more checks did not pass.")
     return 1

@@ -26,6 +26,7 @@ import os
 import random
 import struct
 import sys
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
@@ -47,6 +48,7 @@ class CameraRigParams:
     voxel_size_m: float = 0.025
     min_depth_m: float = 0.10
     max_depth_m: float = 2.60
+    max_voxels: int = 200_000  # hard cap: long runs must not grow without bound
 
     @property
     def fx(self) -> float:
@@ -250,8 +252,8 @@ class Visual3DMapper:
         """
         if relative_depth_sample <= 1e-6 or not (0.12 <= ultrasonic_range_m <= 2.20):
             return self._scale_ema if self._scale_ema is not None else 1.0
-        # Account for longitudinal offset between camera (0.044 m) and HC-SR04 (0.088 m)
-        cam_dist_m = ultrasonic_range_m + (0.088 - 0.044)
+        # Longitudinal offset camera (0.044 m) vs HC-SR04 (0.074 m, per URDF)
+        cam_dist_m = ultrasonic_range_m + (0.074 - 0.044)
         inst_scale = cam_dist_m / relative_depth_sample
         if self._scale_ema is None:
             self._scale_ema = inst_scale
@@ -264,6 +266,8 @@ class Visual3DMapper:
         vs = self.params.voxel_size_m
         key = (int(math.floor(pt.x / vs)), int(math.floor(pt.y / vs)), int(math.floor(pt.z / vs)))
         acc = self._voxels.get(key)
+        if acc is None and len(self._voxels) >= self.params.max_voxels:
+            return  # map full: drop new voxels instead of OOM on long runs
         if acc is None:
             self._voxels[key] = [pt.x, pt.y, pt.z, float(pt.r), float(pt.g), float(pt.b), 1.0]
         else:
@@ -451,7 +455,7 @@ def simulate_corridor_3d_mapping(
     for pose in poses:
         origin, r_wb = mapper.camera_world_pose(pose)
         # 1. Simulate HC-SR04 forward ultrasonic ray to anchor monocular depth scale
-        us_origin = (pose.x + 0.088 * math.cos(pose.yaw), pose.y + 0.088 * math.sin(pose.yaw), 0.094)
+        us_origin = (pose.x + 0.074 * math.cos(pose.yaw), pose.y + 0.074 * math.sin(pose.yaw), 0.094)
         us_dir = (math.cos(pose.yaw) * math.cos(math.radians(4.0)), math.sin(pose.yaw) * math.cos(math.radians(4.0)), math.sin(math.radians(4.0)))
         us_hit = 2.0
         for box in scene:
@@ -468,10 +472,10 @@ def simulate_corridor_3d_mapping(
         # When ultrasonic hits an obstacle inside 2.0 m, anchor monocular scale against noisy HC-SR04
         if us_hit < 1.90:
             noisy_us = max(0.12, us_hit + rng.gauss(0.0, sonar_noise_m))
-            rel_anchor = (us_hit + 0.044) * (1.0 + rng.gauss(0.0, depth_noise_std * 0.5)) / unknown_depth_scale
+            rel_anchor = (us_hit + 0.030) * (1.0 + rng.gauss(0.0, depth_noise_std * 0.5)) / unknown_depth_scale
             est_scale = mapper.calibrate_monocular_scale(rel_anchor, noisy_us)
         else:
-            noisy_ground = max(0.16, (true_center_d - 0.044) + rng.gauss(0.0, sonar_noise_m))
+            noisy_ground = max(0.16, (true_center_d - 0.030) + rng.gauss(0.0, sonar_noise_m))
             rel_ground = true_center_d * (1.0 + rng.gauss(0.0, depth_noise_std * 0.5)) / unknown_depth_scale
             est_scale = mapper.calibrate_monocular_scale(rel_ground, noisy_ground)
 
@@ -545,7 +549,7 @@ def run_self_test() -> int:
 
     # Case 3: Ultrasonic metric scale anchoring for arbitrary relative monocular depth
     true_scale = 0.37
-    s_est = mapper.calibrate_monocular_scale(relative_depth_sample=(0.80 + 0.044) / true_scale, ultrasonic_range_m=0.80)
+    s_est = mapper.calibrate_monocular_scale(relative_depth_sample=(0.80 + 0.030) / true_scale, ultrasonic_range_m=0.80)
     assert abs(s_est - true_scale) < 1e-4
     print(f"  [PASS] Case 3 (Ultrasonic Scale Anchor)    -> recovered scale = {s_est:.4f} (true {true_scale:.4f})")
 
@@ -725,7 +729,9 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self.pose = Pose2D(0.0, 0.0, 0.0)
             self.last_lin_x = 0.0
             self.last_ang_z = 0.0
-            self.last_us_range = 1.50
+            self.last_us_range = None  # no fake 1.5 m anchor before first sample
+            self._last_cmd_t = None
+            self._last_range_t = None
             self.prev_gray = None
             self.prev_kp = None
             self.prev_des = None
@@ -747,15 +753,24 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             self.get_logger().info(f"vision_3d_mapper_node ready on /dev/video{dev_id} [{mode_str}] -> /mapping/pointcloud")
 
         def _on_range(self, msg: Range) -> None:
-            if 0.05 <= msg.range <= 3.50:
+            # +inf (no echo) and out-of-band values are not scale anchors.
+            if math.isfinite(msg.range) and 0.05 <= msg.range <= 3.50:
                 self.last_us_range = float(msg.range)
+                self._last_range_t = time.monotonic()
 
         def _on_cmd_vel(self, msg: Twist) -> None:
             self.last_lin_x = float(msg.linear.x)
             self.last_ang_z = float(msg.angular.z)
+            self._last_cmd_t = time.monotonic()
 
         def _on_map_tick(self) -> None:
             dt = 0.10
+            # Open-loop pose integration only while /cmd_vel is fresh; a dead
+            # controller must not make the pose drift forever. (This pose is
+            # command integration, not measured odometry -- see docs/09.)
+            if self._last_cmd_t is None or (time.monotonic() - self._last_cmd_t) > 0.30:
+                self.last_lin_x = 0.0
+                self.last_ang_z = 0.0
             self.pose.x += self.last_lin_x * math.cos(self.pose.yaw) * dt
             self.pose.y += self.last_lin_x * math.sin(self.pose.yaw) * dt
             self.pose.yaw += self.last_ang_z * dt
@@ -766,11 +781,21 @@ def run_ros2_3d_mapper_node(depth_model_path: str = "", save_ply_path: str = "ma
             h, w = bgr.shape[:2]
 
             if self.depth_net is not None:
-                blob = cv2.dnn.blobFromImage(bgr, 1.0 / 255.0, (256, 256), (123.675, 116.28, 103.53), swapRB=True, crop=False)
+                # Depth Anything / MiDaS style preprocessing:
+                # (rgb/255 - mean) / std. blobFromImage alone cannot divide
+                # by std, and feeding 0-255-scale means after 1/255 scaling
+                # (the previous code) shifted inputs by ~-123.
+                rgb = cv2.cvtColor(cv2.resize(bgr, (256, 256)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+                std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+                blob = ((rgb - mean) / std).transpose(2, 0, 1)[None, :, :, :]
                 self.depth_net.setInput(blob)
                 inv_depth = self.depth_net.forward().squeeze()
                 inv_depth = cv2.resize(inv_depth, (w, h), interpolation=cv2.INTER_LINEAR)
                 rel_depth = 1.0 / np.maximum(inv_depth, 1e-3)
+                if self.last_us_range is None or self._last_range_t is None or (time.monotonic() - self._last_range_t) > 1.0:
+                    self._publish_cloud()
+                    return  # no fresh ultrasonic anchor: do not insert unscaled depth
                 scale = self.mapper.calibrate_monocular_scale(float(rel_depth[h // 2, w // 2]), self.last_us_range)
                 for v in range(60, h, 8):
                     for u in range(0, w, 8):

@@ -22,3 +22,49 @@ jobs:
 
       - name: Run full zero-dependency verification suite
         run: python3 tests/run_all_verification.py
+
+  static-checks:
+    name: Python Compile, YAML & URDF Parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile all Python sources (catches syntax errors CI self-tests miss)
+        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py
+      - name: Parse YAML config and URDF/package XML
+        run: |
+          pip install pyyaml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET, yaml
+          yaml.safe_load(open('config/robot_params.yaml'))
+          ET.parse('urdf/smartcar.urdf'); ET.parse('package.xml')
+          print('yaml/urdf/package parse OK')
+          PY
+
+  firmware:
+    name: Arduino Firmware Compile (ATmega328P)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arduino-cli and AVR core
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          ./bin/arduino-cli core update-index
+          ./bin/arduino-cli core install arduino:avr
+      - name: Compile sensor_serial_bridge.ino
+        run: ./bin/arduino-cli compile --fqbn arduino:avr:nano firmware/sensor_serial_bridge
+
+  ros2-build:
+    name: ROS 2 Humble colcon Build
+    runs-on: ubuntu-latest
+    container: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v4
+      - name: colcon build smartcar_bringup
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          mkdir -p /tmp/ws/src && ln -s "$GITHUB_WORKSPACE" /tmp/ws/src/smartcar_bringup
+          cd /tmp/ws && colcon build --packages-select smartcar_bringup

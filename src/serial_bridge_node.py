@@ -27,8 +27,12 @@ from typing import Optional, Tuple
 class SensTelemetry:
     """Validated sensor frame decoded from MCU $SENS UART line."""
 
-    distance_m: float
+    distance_m: float  # -1.0 when the ultrasonic reading is invalid (no echo)
     ir_mask: int
+
+    @property
+    def range_valid(self) -> bool:
+        return self.distance_m >= 0.0
 
 
 def compute_xor_checksum(payload: str) -> int:
@@ -68,10 +72,13 @@ def parse_sens_frame(line: str) -> Optional[SensTelemetry]:
         dist_cm = float(dist_str)
     except ValueError:
         return None
-    if dist_cm < 0.0 or dist_cm > 500.0:
+    # -1.0 is the firmware's explicit "no echo / invalid" marker; anything
+    # else outside [0, 500] cm is corruption and rejected.
+    if dist_cm != -1.0 and (dist_cm < 0.0 or dist_cm > 500.0):
         return None
 
-    return SensTelemetry(distance_m=round(dist_cm / 100.0, 4), ir_mask=int(mask_str, 2))
+    distance_m = -1.0 if dist_cm == -1.0 else round(dist_cm / 100.0, 4)
+    return SensTelemetry(distance_m=distance_m, ir_mask=int(mask_str, 2))
 
 
 def encode_vel_frame(linear_x_mps: float, angular_z_radps: float) -> str:
@@ -94,8 +101,8 @@ def make_sens_frame(dist_cm: float, ir_mask_str: str) -> str:
 
 
 def run_self_test() -> int:
-    """Execute 5 deterministic UART protocol & checksum verification scenarios."""
-    print("[SERIAL SELF-TEST] Running 5 UART protocol verification scenarios...")
+    """Execute 6 deterministic UART protocol & checksum verification scenarios."""
+    print("[SERIAL SELF-TEST] Running 6 UART protocol verification scenarios...")
 
     # Case 1: Valid nominal frame
     f1 = make_sens_frame(36.4, "0110")
@@ -120,13 +127,18 @@ def run_self_test() -> int:
     assert t4 is None
     print("  [PASS] Case 4 (Out-of-Bounds Spike)       -> rejected safely (None)")
 
-    # Case 5: Encode $VEL command frame and verify XOR integrity
+    # Case 5: Firmware invalid-range marker (-1.0 cm) parses as invalid, not 4 m
+    t5 = parse_sens_frame(make_sens_frame(-1.0, "0110"))
+    assert t5 is not None and not t5.range_valid and t5.distance_m == -1.0
+    print("  [PASS] Case 5 (Invalid Range Marker)      -> range_valid = False")
+
+    # Case 6: Encode $VEL command frame and verify XOR integrity
     vel_frame = encode_vel_frame(0.250, -0.450)
     payload_v, hex_v = vel_frame.strip()[1:].rsplit(",", 1)
     assert compute_xor_checksum(payload_v) == int(hex_v, 16)
-    print(f"  [PASS] Case 5 ($VEL Command Encode)       -> {vel_frame.strip()}")
+    print(f"  [PASS] Case 6 ($VEL Command Encode)       -> {vel_frame.strip()}")
 
-    print("[SERIAL SELF-TEST] All 5/5 UART protocol scenarios passed successfully.")
+    print("[SERIAL SELF-TEST] All 6/6 UART protocol scenarios passed successfully.")
     return 0
 
 
@@ -155,6 +167,7 @@ def run_ros2_serial_bridge() -> None:
             baud = int(self.get_parameter("baudrate").value)
 
             self.ser = serial.Serial(port, baud, timeout=0.05)
+            self._rx_buf = b""
             self.range_pub = self.create_publisher(Range, "/ultrasonic/range", 10)
             self.ir_pub = self.create_publisher(UInt8, "/ir/line_mask", 10)
             self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
@@ -162,16 +175,31 @@ def run_ros2_serial_bridge() -> None:
             self.get_logger().info(f"serial_bridge_node connected to {port} @ {baud} bps.")
 
         def _poll_serial(self) -> None:
-            while self.ser.in_waiting > 0:
-                raw_line = self.ser.readline().decode("ascii", errors="ignore")
+            # readline() can return a partial frame on timeout; buffer bytes
+            # and only parse complete newline-terminated lines.
+            if self.ser.in_waiting > 0:
+                self._rx_buf += self.ser.read(self.ser.in_waiting)
+            if len(self._rx_buf) > 4096:
+                # No newline in 4 KiB: line noise / wrong baud. Drop the
+                # buffer instead of growing it without bound.
+                self._rx_buf = b""
+            while b"\n" in self._rx_buf:
+                raw_bytes, self._rx_buf = self._rx_buf.split(b"\n", 1)
+                raw_line = raw_bytes.decode("ascii", errors="ignore")
                 telem = parse_sens_frame(raw_line)
                 if telem is None:
                     continue
                 r_msg = Range()
+                r_msg.header.stamp = self.get_clock().now().to_msg()
+                r_msg.header.frame_id = "ultrasonic_link"
                 r_msg.radiation_type = Range.ULTRASOUND
                 r_msg.min_range = 0.02
                 r_msg.max_range = 4.00
-                r_msg.range = float(telem.distance_m)
+                # Invalid (no echo) is published as NaN (sensor fault /
+                # unknown), never as a fake 4 m and not as +inf, which in
+                # ROS convention means "no obstacle within range". All
+                # in-repo consumers guard with math.isfinite().
+                r_msg.range = float(telem.distance_m) if telem.range_valid else float("nan")
                 self.range_pub.publish(r_msg)
 
                 ir_msg = UInt8()

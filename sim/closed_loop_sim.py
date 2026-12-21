@@ -35,12 +35,12 @@ from pid_track_avoid_node import ControllerParams, TrackAvoidController  # noqa:
 
 
 # Physical robot geometry (strictly matched to mechanical/smartcar_full_assembly.step & urdf/smartcar.urdf)
-IR_OFFSET_X_M = 0.055          # IR bar forward offset from wheel axle center
+IR_OFFSET_X_M = 0.062  # matches urdf/smartcar.urdf ir_array_joint          # IR bar forward offset from wheel axle center
 IR_SENSOR_Y_M = (+0.024, +0.008, -0.008, -0.024)  # bit3 (left-outer) .. bit0 (right-outer)
 TAPE_HALF_WIDTH_M = 0.011      # 22 mm black electrical tape
 CAM_LOOKAHEAD_X_M = 0.150      # Bottom-ROI ground projection ahead of axle (25 deg pitch)
 CAM_HALF_FOV_M = 0.065         # Horizontal half-width of bottom-ROI corridor at 15 cm look-ahead
-US_OFFSET_X_M = 0.088          # HC-SR04 forward offset from axle center
+US_OFFSET_X_M = 0.074  # matches urdf/smartcar.urdf ultrasonic_joint          # HC-SR04 forward offset from axle center
 DT = 0.05                      # 20 Hz closed-loop period (1-frame 50 ms UART pipeline latency)
 ACTUATOR_ALPHA = 0.30          # Discrete first-order DC gear-motor step response at 20 Hz
 

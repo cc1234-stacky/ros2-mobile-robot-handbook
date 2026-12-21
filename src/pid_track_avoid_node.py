@@ -16,7 +16,9 @@ import argparse
 from collections import deque
 from dataclasses import dataclass
 from statistics import median
+import math
 import sys
+import time
 from typing import Deque, Tuple
 
 
@@ -37,6 +39,10 @@ class ControllerParams:
     vision_fusion_weight: float = 0.35
     vision_min_confidence: float = 0.60
     vision_scale_to_ir: float = 3.0
+    input_timeout_s: float = 0.30        # stale range/IR input -> stop
+    line_loss_timeout_s: float = 0.50    # mask == 0 this long -> stop
+    invalid_range_degrade_samples: int = 3  # consecutive no-echo -> creep speed
+    invalid_range_stop_samples: int = 20    # ~1 s at 20 Hz no-echo -> full stop
 
 
 class TrackAvoidController:
@@ -57,6 +63,8 @@ class TrackAvoidController:
         self._integral_error: float = 0.0
         self._prev_error: float = 0.0
         self._last_valid_error: float = 0.0
+        self._invalid_range_streak: int = 0
+        self._line_loss_s: float = 0.0
 
     def reset_state(self) -> None:
         """Reset filter window and PID internal states."""
@@ -64,13 +72,31 @@ class TrackAvoidController:
         self._integral_error = 0.0
         self._prev_error = 0.0
         self._last_valid_error = 0.0
+        self._invalid_range_streak = 0
+        self._line_loss_s = 0.0
 
     def update_range(self, raw_range_m: float) -> float:
-        """Push a new ultrasonic sample (meters) and return the median-filtered distance."""
-        if self.params.min_valid_range_m <= raw_range_m <= self.params.max_valid_range_m:
+        """Push a new ultrasonic sample (meters) and return the median-filtered distance.
+
+        Invalid samples (no echo: NaN / inf / negative / out of bounds) are
+        never treated as "clear path". After a few consecutive invalid
+        samples the returned distance degrades to the slowdown threshold so
+        the car creeps instead of cruising blind; after ~1 s of continuous
+        invalid samples it returns 0 (full stop) -- a dead/loose sensor or
+        an obstacle inside the blind zone must not be crept into forever.
+        A single valid sample restores normal operation.
+        """
+        if math.isfinite(raw_range_m) and self.params.min_valid_range_m <= raw_range_m <= self.params.max_valid_range_m:
             self._range_window.append(raw_range_m)
+            self._invalid_range_streak = 0
+        else:
+            self._invalid_range_streak += 1
+            if self._invalid_range_streak >= self.params.invalid_range_stop_samples:
+                return 0.0
+            if self._invalid_range_streak >= self.params.invalid_range_degrade_samples:
+                return self.params.slowdown_distance_m
         if not self._range_window:
-            return self.params.max_valid_range_m
+            return self.params.slowdown_distance_m
         return float(median(self._range_window))
 
     def compute_line_error(self, line_mask: int) -> float:
@@ -118,6 +144,15 @@ class TrackAvoidController:
         if filtered_distance_m <= p.safe_stop_distance_m or vision_target_stop:
             return 0.0, 0.0
 
+        # Line-loss timeout: briefly reuse the last error (gaps / crossings),
+        # but stop instead of driving blind forever on mask == 0.
+        if line_mask == 0:
+            self._line_loss_s += dt
+            if self._line_loss_s > p.line_loss_timeout_s:
+                return 0.0, 0.0
+        else:
+            self._line_loss_s = 0.0
+
         # Linear velocity envelope: cruise -> proportional slowdown -> stop
         if filtered_distance_m >= p.slowdown_distance_m:
             linear_x = p.base_speed_mps
@@ -144,8 +179,8 @@ class TrackAvoidController:
 
 
 def run_self_test() -> int:
-    """Execute deterministic closed-loop verification cases documented in Quick Start."""
-    print("[SELF-TEST] Running 6 closed-loop verification scenarios...")
+    """Execute deterministic closed-loop verification cases."""
+    print("[SELF-TEST] Running 8 closed-loop verification scenarios...")
     params = ControllerParams()
     ctrl = TrackAvoidController(params)
 
@@ -223,7 +258,26 @@ def run_self_test() -> int:
         f"linear.x = {lin6:.3f} m/s, angular.z = {ang6:+.3f} rad/s"
     )
 
-    print("[SELF-TEST] All 6/6 verification scenarios passed successfully.")
+    # Case 7: Repeated invalid ultrasonic samples degrade to slowdown distance
+    ctrl.reset_state()
+    ctrl.update_range(1.20)
+    for _ in range(3):
+        dist7 = ctrl.update_range(float("inf"))
+    assert dist7 == params.slowdown_distance_m, dist7
+    for _ in range(params.invalid_range_stop_samples):
+        dist7 = ctrl.update_range(float("nan"))
+    assert dist7 == 0.0, dist7  # ~1 s continuous invalid -> full stop
+    print("  [PASS] Case 7 (Invalid Range Degrade)       -> slowdown, then stop")
+
+    # Case 8: Sustained line loss (mask == 0) stops the car
+    ctrl.reset_state()
+    lin8 = ang8 = None
+    for _ in range(12):  # 12 * 0.05 s = 0.6 s > 0.5 s timeout
+        lin8, ang8 = ctrl.compute_cmd_vel(line_mask=0, filtered_distance_m=1.20, dt=0.05)
+    assert lin8 == 0.0 and ang8 == 0.0
+    print("  [PASS] Case 8 (Line-Loss Timeout Stop)      -> linear.x = 0.000 m/s")
+
+    print("[SELF-TEST] All 8/8 verification scenarios passed successfully.")
     return 0
 
 
@@ -275,6 +329,10 @@ def run_ros2_node() -> None:
             self.latest_vision_offset: float = 0.0
             self.latest_vision_conf: float = 0.0
             self.latest_vision_target: bool = False
+            self._last_range_t = None
+            self._last_ir_t = None
+            self._last_vision_t = None
+            self._last_target_t = None
 
             self.create_subscription(Range, "/ultrasonic/range", self._on_range, 10)
             self.create_subscription(UInt8, "/ir/line_mask", self._on_line_mask, 10)
@@ -286,25 +344,43 @@ def run_ros2_node() -> None:
 
         def _on_range(self, msg: Range) -> None:
             self.latest_distance_m = self.controller.update_range(float(msg.range))
+            self._last_range_t = time.monotonic()
 
         def _on_line_mask(self, msg: UInt8) -> None:
             self.latest_line_mask = int(msg.data) & 0x0F
+            self._last_ir_t = time.monotonic()
 
         def _on_vision_offset(self, msg: Vector3) -> None:
             self.latest_vision_offset = float(msg.x)
             self.latest_vision_conf = float(msg.y)
+            self._last_vision_t = time.monotonic()
 
         def _on_vision_target(self, msg: Bool) -> None:
             self.latest_vision_target = bool(msg.data)
+            self._last_target_t = time.monotonic()
 
         def _on_control_tick(self) -> None:
+            now = time.monotonic()
+            timeout = self.controller.params.input_timeout_s
+            def fresh(t):
+                return t is not None and (now - t) <= timeout
+            # Fail-safe: without fresh ultrasonic + IR input, do not drive.
+            # (Previously the node cruised at 20 Hz on stale/default values
+            # forever, and the MCU watchdog never fired because $VEL kept
+            # arriving.)
+            if not (fresh(self._last_range_t) and fresh(self._last_ir_t)):
+                twist = Twist()
+                self.cmd_pub.publish(twist)
+                return
+            vision_conf = self.latest_vision_conf if fresh(self._last_vision_t) else 0.0
+            vision_target = self.latest_vision_target if fresh(self._last_target_t) else False
             lin_x, ang_z = self.controller.compute_cmd_vel(
                 self.latest_line_mask,
                 self.latest_distance_m,
                 dt=0.05,
                 vision_offset=self.latest_vision_offset,
-                vision_confidence=self.latest_vision_conf,
-                vision_target_stop=self.latest_vision_target,
+                vision_confidence=vision_conf,
+                vision_target_stop=vision_target,
             )
             twist = Twist()
             twist.linear.x = float(lin_x)

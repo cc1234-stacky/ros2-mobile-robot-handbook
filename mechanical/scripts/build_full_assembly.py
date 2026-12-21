@@ -1,4 +1,7 @@
 from build123d import *
+import os
+
+_MECH_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 # Full SmartCar 3D Mechanical Assembly (ROS REP-103 Frame: +X Forward, +Y Left, +Z Up, Z=0 Ground)
 # Imports the 3 verified FDM-ready STEP sensor brackets and mates them onto the 2-deck chassis
@@ -130,13 +133,13 @@ for side, sy in (("left", +41.4), ("right", -41.4)):
     ir_spacers.append(sp)
 
 # 9. Import verified 4-Ch IR Anti-Glare Shroud (flipped skirt-down, Z=13.4..28.0 mm above ground!)
-ir_shroud = import_step(r"d:\反重力\ros2-mobile-robot-handbook\mechanical\ir_4ch_light_shroud.step")
+ir_shroud = import_step(os.path.join(_MECH_DIR, "ir_4ch_light_shroud.step"))
 ir_shroud = ir_shroud.moved(Location((62.0, 0.0, 28.0), (180.0, 0.0, -90.0)))
 ir_shroud.label = "ir_4ch_light_shroud"
 ir_shroud.color = Color(0.22, 0.25, 0.30)
 
 # 10. Import verified HC-SR04 +4 deg Ultrasonic Mount (front upper deck Z=78..108.2, X=63..85.1)
-us_mount = import_step(r"d:\反重力\ros2-mobile-robot-handbook\mechanical\ultrasonic_4deg_mount.step")
+us_mount = import_step(os.path.join(_MECH_DIR, "ultrasonic_4deg_mount.step"))
 us_mount = us_mount.moved(Location((74.0, 0.0, Z_UPPER_TOP), (0.0, 0.0, -90.0)))
 us_mount.label = "ultrasonic_4deg_mount"
 us_mount.color = Color(0.18, 0.52, 0.78)
@@ -153,7 +156,7 @@ gantry.label = "camera_gantry_bridge"
 gantry.color = Color(0.32, 0.36, 0.42)
 
 # 12. Import verified USB Camera 25 deg Pitch Mount (flush on gantry Z=112 -> optical axis Z=144.6 mm!)
-cam_mount = import_step(r"d:\反重力\ros2-mobile-robot-handbook\mechanical\camera_25deg_pitch_mount.step")
+cam_mount = import_step(os.path.join(_MECH_DIR, "camera_25deg_pitch_mount.step"))
 cam_mount = cam_mount.moved(Location((42.0, 0.0, Z_UPPER_TOP + 34.0), (0.0, 0.0, -90.0)))
 cam_mount.label = "camera_25deg_pitch_mount"
 cam_mount.color = Color(0.22, 0.62, 0.44)
@@ -177,3 +180,7 @@ assembly = Compound(
     ],
 )
 result = assembly
+
+if __name__ == "__main__":
+    export_step(assembly, os.path.join(_MECH_DIR, "smartcar_full_assembly.step"))
+    print("exported smartcar_full_assembly.step")

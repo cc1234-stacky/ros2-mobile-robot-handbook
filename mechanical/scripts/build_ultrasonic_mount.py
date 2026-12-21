@@ -72,3 +72,11 @@ part = bp.part
 part.label = "ultrasonic_4deg_mount"
 part.color = Color(0.18, 0.52, 0.78)
 result = part
+
+if __name__ == "__main__":
+    # Regenerate STEP/STL next to the other mechanical artifacts.
+    import os
+    _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    export_step(part, os.path.join(_out, "ultrasonic_4deg_mount.step"))
+    export_stl(part, os.path.join(_out, "ultrasonic_4deg_mount.stl"))
+    print("exported ultrasonic_4deg_mount.step/.stl")

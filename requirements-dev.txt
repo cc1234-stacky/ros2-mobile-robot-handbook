@@ -1,0 +1,7 @@
+# Offline tooling: PCB generation, CAD scripts, sim/demo rendering.
+# (Runtime deps for the ROS 2 nodes are in requirements.txt; the
+# --self-test modes and tests/run_all_verification.py need stdlib only.)
+Pillow>=10.0
+matplotlib>=3.7
+build123d>=0.5
+ezdxf>=1.1

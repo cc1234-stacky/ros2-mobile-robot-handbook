@@ -21,7 +21,7 @@
 
 ![SmartCar Closed-Loop Mission Demo](./docs/assets/smartcar_closed_loop_demo.gif)
 
-- **紧弯实测量化对比（[`sim/closed_loop_sim.py`](./sim/closed_loop_sim.py)，采用 `robot_params.yaml` 默认参数与 1 帧 50 ms 串口延迟）**：在 `R_min = 0.26 m` S 弯赛道上，**视觉前瞻 + 红外融合**相对**纯红外 PID**将横向跟踪 RMSE 从 **`9.00 mm` 降至 `7.22 mm`（`-19.7%`）**、最大过弯超调量从 **`20.61 mm` 降至 `14.25 mm`（`-30.8%`）**；在强光干扰区平滑回退纯红外，并完整验证 5 帧中值滤波剔除 5 cm 超声毛刺、障碍减速/急停与红标停车。
+- **紧弯仿真量化对比（合成赛道仿真，非实车实测）（[`sim/closed_loop_sim.py`](./sim/closed_loop_sim.py)，采用 `robot_params.yaml` 默认参数与 1 帧 50 ms 串口延迟）**：在 `R_min = 0.26 m` S 弯赛道上，**视觉前瞻 + 红外融合**相对**纯红外 PID**将横向跟踪 RMSE 从 **`8.02 mm` 降至 `6.74 mm`（`-15.9%`）**、最大过弯超调量从 **`17.19 mm` 降至 `12.69 mm`（`-26.2%`）**；在强光干扰区平滑回退纯红外，并完整验证 5 帧中值滤波剔除 5 cm 超声毛刺、障碍减速/急停与红标停车。
 
 <details>
 <summary><b>点击展开查看 4 联工程量化对比曲线（轨迹对比 / 横向误差 / 超声中值滤波 / 强光回退）</b></summary>
@@ -32,7 +32,7 @@
 
 ### 单目视觉三维空间建模与稠密点云重建（[`src/vision_3d_mapper_node.py`](./src/vision_3d_mapper_node.py)）
 
-利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS + HC-SR04 在线绝对尺度锚定）** 双后端，将现实环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素，含噪三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**）及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
+利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS + HC-SR04 在线绝对尺度锚定）** 双后端，将现实环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素，合成注入噪声下三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**（仿真结果，非实景实测））及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
 
 ![Visual 3D Spatial Reconstruction](./docs/assets/visual_3d_spatial_reconstruction.png)
 
@@ -133,7 +133,7 @@ flowchart LR
 
 ### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
 
-仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（6 场景）、2D 视觉（4 场景）、双向串口协议（5 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（5 场景）共 **20 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
+仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（8 场景）、2D 视觉（4 场景）、双向串口协议（6 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（5 场景）共 **23 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
 
 ```bash
 git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
@@ -144,10 +144,10 @@ python3 tests/run_all_verification.py
 **预期终端输出摘要**：
 
 ```text
-=== [1/6 Multimodal PID & Avoidance Control Self-Test] ===  -> PASS (6/6)
+=== [1/6 Multimodal PID & Avoidance Control Self-Test] ===  -> PASS (8/8)
 === [2/6 Monocular 2D Vision Perception Self-Test] ===      -> PASS (4/4)
-=== [3/6 UART $SENS / $VEL Protocol Self-Test] ===          -> PASS (5/5)
-=== [4/6 2D Differential-Drive Closed-Loop Simulation] ===  -> PASS (RMSE -19.7%, Peak -30.8%)
+=== [3/6 UART $SENS / $VEL Protocol Self-Test] ===          -> PASS (6/6)
+=== [4/6 2D Differential-Drive Closed-Loop Simulation] ===  -> PASS (RMSE -15.9%, Peak -26.2%)
 === [5/6 Monocular Visual 3D Spatial Mapping Self-Test] === -> PASS (5/5, 3D RMSE 4.99 mm)
 === [6/6 PCB, 3D/2D CAD, Visual 3D Map, ROS 2 URDF/Pkg, BOM & Docs Audit] ===
   [PASS] All 58 required project artifacts verified.
@@ -155,7 +155,7 @@ python3 tests/run_all_verification.py
   [PASS] ROS 2 URDF verified: 12 links, 11 joints (REP-103).
   [PASS] ROS 2 package.xml (format 3) & BOM.csv verified: 24 line items, 37 total parts.
 ============================================================
-[ALL CHECKS PASSED] 6/6 verification suites succeeded (20 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
+[ALL CHECKS PASSED] 6/6 verification suites succeeded (23 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
 ```
 
 ### 步骤 2：在 Ubuntu + ROS 2 Humble 上编译安装或一键拉起全栈节点
@@ -183,7 +183,7 @@ ros2 launch launch/smartcar_full_stack.launch.py
 | **ROS 话题** | `/vision/lane_offset` | `geometry_msgs/msg/Vector3` | Pub / Sub | `x` 为归一化视觉横向偏差 `[-1.0, +1.0]`，`y` 为置信度 `[0.0, 1.0]` |
 | **ROS 话题** | `/vision/target_flag` | `std_msgs/msg/Bool` | Pub / Sub | 视觉 ROI 内检测到红色停车/目标标志物标志位 |
 | **ROS 话题** | `/mapping/pointcloud` | `sensor_msgs/msg/PointCloud2` | Pub / Sub | 单目视觉实时重建的 3D 彩色空间体素点云（`odom` 坐标系，RViz2 可视化） |
-| **ROS 话题** | `/ultrasonic/range` | `sensor_msgs/msg/Range` | Pub / Sub | 前方障碍物距离（单位：`m`，内部含 5 帧中值滤波） |
+| **ROS 话题** | `/ultrasonic/range` | `sensor_msgs/msg/Range` | Pub / Sub | 前方障碍物原始距离（单位：`m`；5 帧中值滤波在 PID 节点内完成，无回波时为 `NaN`（无效）） |
 | **ROS 话题** | `/ir/line_mask` | `std_msgs/msg/UInt8` | Pub / Sub | 四路红外循迹状态位掩码（`bit3~bit0` 对应左外至右外探头） |
 | **ROS 话题** | `/cmd_vel` | `geometry_msgs/msg/Twist` | Pub / Sub | 底盘线速度 `linear.x` (m/s) 与转向角速度 `angular.z` (rad/s) |
 
@@ -243,7 +243,7 @@ ros2-mobile-robot-handbook/
 │   ├── *_views.png                               # 三套结构件四视图高清渲染图
 │   └── scripts/                                  # Build123d 3D 建模与 ezdxf 2D 出图源代码
 ├── mapping/
-│   ├── smartcar_3d_scene_map.ply                 # 视觉三维重建彩色点云（2,417 真实米制体素）
+│   ├── smartcar_3d_scene_map.ply                 # 视觉三维重建彩色点云（2,417 米制体素（合成走廊仿真生成，非实景扫描））
 │   └── smartcar_3d_voxel_map.stl                 # 三维体素重建网格模型（10,888 三角面片）
 ├── firmware/
 │   └── sensor_serial_bridge/
