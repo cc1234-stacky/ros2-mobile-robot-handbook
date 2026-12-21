@@ -72,18 +72,14 @@ jobs:
   pcb-generate:
     name: PCB Generator Reproducibility & KiCad DRC
     runs-on: ubuntu-latest
+    container: kicad/kicad:8.0
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
-      - name: Install Pillow and KiCad 8 CLI
+      - name: Install Pillow and check KiCad CLI
+        shell: bash
         run: |
-          python3 -m pip install --quiet "Pillow>=10.0"
-          sudo add-apt-repository --yes ppa:kicad/kicad-8.0-releases
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends kicad
+          python3 -m pip install --break-system-packages --quiet "Pillow>=10.0" || python3 -m pip install --quiet "Pillow>=10.0"
           kicad-cli version
 
       - name: Regenerate PCB into temp dir and compare committed KiCad/ZIP outputs
@@ -205,6 +201,8 @@ jobs:
           PY
 
       - name: Verify generator left tracked files clean
+        shell: bash
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test -z "$(git status --porcelain)" || { git status --short; echo "[FAIL] Generator modified tracked files"; exit 1; }
           echo "[PASS] Working tree clean after temp-dir generation."
