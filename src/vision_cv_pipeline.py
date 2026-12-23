@@ -41,20 +41,29 @@ class CvPipelineParams:
     min_lane_coverage: float = 0.03
     max_lane_coverage: float = 0.45
     min_contour_area_ratio: float = 0.01   # of ROI area
-    # Lane contours are elongated: reject near-square blobs (shadow patch /
-    # floor marking, long/short ~1) below min_contour_aspect and 1px-wide
-    # scratches above max_contour_aspect. Keep the band wide (review
-    # P1-1/P1-2): a perspective trapezoid lane (near-wide/far-narrow)
-    # measures ~1.6-1.8, an L-bend ~1.2-1.8, a short/wide dash segment
-    # ~1.3, and a thin diagonal lane up to ~34, while a square shadow
-    # block is 1.0. Below the lower bound a contour can still be rescued
-    # if it is clearly non-rectangular (solidity = contour area /
-    # minAreaRect area below max_rescue_solidity: L-bends and wide
-    # trapezoids ~0.5-0.7, a filled square/rectangle ~1.0) and touches
-    # the bottom row, i.e. the lane entering from the bumper.
-    min_contour_aspect: float = 1.25       # minAreaRect long/short side
-    max_contour_aspect: float = 40.0       # minAreaRect long/short side
-    max_rescue_solidity: float = 0.85
+    # Lane-vs-shadow discrimination (review rounds 1-3). Shape is judged
+    # on the *unclipped* contour: a square shadow in the bottom corner is
+    # sliced by the trapezoid ROI edge into a low-solidity trapezoid that
+    # mimics a perspective lane, but in the full frame it is still a
+    # square. A contour is lane-shaped when it is either
+    #   elongated (aspect >= elongated_aspect) and spans a good part of
+    #     the ROI height (normal lane, diagonal, adaptive edge strip), or
+    #   compact but entering from the bumper: touches the bottom row,
+    #     spans most of the ROI height, and shows perspective taper
+    #     (bottom rows wider than top rows: wide trapezoid lane), a
+    #     narrow bottom entry (L-bend stem), or a strong centre shift
+    #     (bend). A compact blob with none of those (rectangle / ellipse /
+    #     square shadow, incl. ROI-clipped ones) is rejected, so the
+    #     caller falls back to IR instead of steering at a shadow.
+    # A single short dash segment is indistinguishable from such a blob
+    # and is rejected on purpose; aligned dash pairs are accepted.
+    elongated_aspect: float = 1.8        # minAreaRect long/short side
+    max_contour_aspect: float = 40.0     # minAreaRect long/short side
+    min_elongated_height_ratio: float = 0.60   # of ROI height
+    min_compact_height_ratio: float = 0.75     # of ROI height
+    min_taper_ratio: float = 1.12        # bottom-row width / top-row width
+    max_narrow_entry_width: float = 70.0  # px at the bottom row
+    min_centre_shift: float = 50.0       # px, top vs bottom row centres
     canny_low: int = 50
     canny_high: int = 150                  # 3:1 hysteresis ratio
     red_min_area_ratio: float = 0.005
@@ -122,66 +131,167 @@ def threshold_dark(gray: np.ndarray, params: CvPipelineParams) -> np.ndarray:
     return mask
 
 
-def _filter_lane_contours(mask: np.ndarray, params: CvPipelineParams,
-                          roi_area: float = 0.0) -> list:
-    """Contours that could plausibly be the lane: enough area, not a
-    near-square blob (shadow patch / floor marking) — the lane is long.
+def _contour_profile(cnt: np.ndarray, shape: tuple, y_min: int) -> dict:
+    """Row-width / row-centre profile of a filled contour in ROI rows."""
+    filled = np.zeros(shape, np.uint8)
+    cv2.drawContours(filled, [cnt], -1, 255, cv2.FILLED)
+    rows = []
+    for y in range(max(0, y_min), shape[0]):
+        xs = np.nonzero(filled[y])[0]
+        if len(xs) >= 3:
+            rows.append((y, float(xs.min()), float(xs.max()),
+                         float(xs.mean()), float(len(xs))))
+    return {"rows": rows}
 
-    roi_area is the trapezoid ROI's pixel count (min_contour_area_ratio is
-    a fraction of the ROI, not of the whole frame; using the frame area
-    rejected a lane clipped by the trapezoid edge at extreme offsets).
+
+def _profile_stats(rows: list) -> dict:
+    """Top/bottom quartile widths and centres from a row profile."""
+    if not rows:
+        return {"top_width": 0.0, "bottom_width": 0.0,
+                "top_centre": 0.0, "bottom_centre": 0.0}
+    k = max(1, len(rows) // 4)
+    top, bottom = rows[:k], rows[-k:]
+    return {
+        "top_width": float(np.median([r[4] for r in top])),
+        "bottom_width": float(np.median([r[4] for r in bottom])),
+        "top_centre": float(np.median([r[3] for r in top])),
+        "bottom_centre": float(np.median([r[3] for r in bottom])),
+    }
+
+
+def _filter_lane_contours(mask: np.ndarray, params: CvPipelineParams,
+                          roi_area: float = 0.0,
+                          roi_mask: Optional[np.ndarray] = None) -> list:
+    """Contours that could plausibly be the lane (see CvPipelineParams).
+
+    `mask` is the full-frame dark mask *before* trapezoid clipping, so a
+    shadow sliced by the ROI edge is judged by its true shape; contours
+    must still overlap the ROI to count. roi_area is the trapezoid ROI's
+    pixel count (min_contour_area_ratio is a fraction of the ROI).
     """
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if roi_area <= 0:
-        roi_area = float(mask.size)
-    kept = []
+        roi_area = float(np.count_nonzero(roi_mask)) if roi_mask is not None \
+            else float(mask.size)
+    height = mask.shape[0]
+    roi_y0 = int(height * params.roi_top_ratio)
+    roi_height = max(1, height - roi_y0)
+
+    kept, dash_candidates = [], []
     for cnt in contours:
         area = cv2.contourArea(cnt)
         if area < params.min_contour_area_ratio * roi_area:
             continue
+        if roi_mask is not None:
+            filled = np.zeros(mask.shape, np.uint8)
+            cv2.drawContours(filled, [cnt], -1, 255, cv2.FILLED)
+            overlap = float(np.count_nonzero(cv2.bitwise_and(filled, roi_mask)))
+            if overlap < 0.25 * max(1.0, float(np.count_nonzero(filled))):
+                continue  # mostly outside the ROI (wall / top corner)
         (_, _), (w, h), _ = cv2.minAreaRect(cnt)
         short, long_ = min(w, h), max(w, h)
-        if short < 1.0:
+        if short < 1.0 or long_ / short > params.max_contour_aspect:
             continue
         aspect = long_ / short
-        # Two-sided band: a near-square shadow block (aspect ~1) must not
-        # win contours[0] over the lane and drag the offset to +-1, and an
-        # over-elongated scratch is not a lane either. (The previous nested
-        # condition only rejected aspect < 1.2 when aspect > 24, i.e. never;
-        # the 1.8-20 band that replaced it rejected perspective trapezoid
-        # lanes, L-bends and thin diagonals -- review P1-1/P1-2.)
-        if aspect > params.max_contour_aspect:
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        rows = _contour_profile(cnt, mask.shape, roi_y0)["rows"]
+        if not rows:
             continue
-        if aspect < params.min_contour_aspect:
-            # Rescue a wide trapezoid / L-bend: non-rectangular (low
-            # solidity vs its minAreaRect, unlike a filled square shadow)
-            # and reaching the bottom row like a lane at the bumper.
-            solidity = area / (w * h) if w * h > 0 else 1.0
-            touches_bottom = int(cnt[:, 0, 1].max()) >= mask.shape[0] - 2
-            if solidity > params.max_rescue_solidity or not touches_bottom:
-                continue
-        kept.append(cnt)
+        span = rows[-1][0] - rows[0][0] + 1
+        touches_bottom = rows[-1][0] >= height - 2
+        stats = _profile_stats(rows)
+
+        if aspect >= params.elongated_aspect:
+            if span >= params.min_elongated_height_ratio * roi_height:
+                kept.append(cnt)
+            else:
+                dash_candidates.append(cnt)
+            continue
+        # Compact contour: only a bumper-entering lane shape survives.
+        taper = (stats["bottom_width"] / stats["top_width"]
+                 if stats["top_width"] > 0 else 0.0)
+        centre_shift = abs(stats["bottom_centre"] - stats["top_centre"])
+        if (touches_bottom
+                and span >= params.min_compact_height_ratio * roi_height
+                and (taper >= params.min_taper_ratio
+                     or stats["bottom_width"] <= params.max_narrow_entry_width
+                     or centre_shift >= params.min_centre_shift)):
+            kept.append(cnt)
+        elif aspect >= 1.15:
+            dash_candidates.append(cnt)
+
+    # Dashed line: two or more short segments, centres aligned, similar
+    # widths, together spanning most of the ROI. A lone segment stays
+    # rejected -- it cannot be told apart from a shadow blob.
+    if len(dash_candidates) >= 2:
+        info = []
+        for cnt in dash_candidates:
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            info.append((cnt, x + bw / 2.0, bw, y, y + bh))
+        for cnt, cx, bw, y0, y1 in info:
+            partners = [o for o in info if o[0] is not cnt
+                        and abs(o[1] - cx) <= 30
+                        and 0.6 <= o[2] / max(1.0, bw) <= 1.7]
+            if partners:
+                span = max([y1] + [o[4] for o in partners]) \
+                    - min([y0] + [o[3] for o in partners])
+                if span >= params.min_compact_height_ratio * roi_height:
+                    kept.append(cnt)
     kept.sort(key=cv2.contourArea, reverse=True)
     return kept
 
 
-def _fit_centreline_x(contours: list, bottom_y: int,
-                      shape: tuple) -> Optional[float]:
-    """Row-centre line fit over the kept lane contour(s) -> x at bottom row.
+def _merge_lane_fragments(contours: list, frame_width: int) -> list:
+    """Pick the primary lane contour and merge only same-lane fragments.
 
-    Per-row mean x of the filled lane mask, then a least-squares line
-    through the row centres. This replaces fitLine on contour points
-    (review P3-1/P1-3): DIST_HUBER latches onto one slanted edge of a
-    symmetric perspective trapezoid (offset bias ~0.15) and onto one of
-    the twin edge strips adaptive thresholding makes of a wide lane,
-    while DIST_L2 over an L-bend's outline extrapolates to the wrong
-    side. Row centres are centred for trapezoid/twin-strip shapes,
-    exact for a diagonal, and near-neutral for an L-bend.
+    Adaptive thresholding splits a wide lane into two narrow edge strips
+    (possibly unequal when the ROI clips one, review P1-3); dashed lines
+    split into aligned segments. Anything else kept by the filter -- a
+    parallel line, a distant blob -- must not be merged into the fit
+    (review round 3 #2: area-ratio merging dragged the offset by 0.35).
+    Primary = largest area discounted by distance from frame centre, so
+    the lane the car is already following wins over a neighbour line.
+    """
+    def bottom_centre(cnt):
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        return x + bw / 2.0
+
+    cx = frame_width / 2.0
+    primary = max(contours, key=lambda c: cv2.contourArea(c)
+                  / (1.0 + abs(bottom_centre(c) - cx) / cx))
+    px, py, pw, ph = cv2.boundingRect(primary)
+    merged = [primary]
+    for cnt in contours:
+        if cnt is primary:
+            continue
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        y_overlap = max(0, min(py + ph, y + bh) - max(py, y))
+        x_gap = max(0, max(px, x) - min(px + pw, x + bw))
+        narrow_strips = pw <= 24 and bw <= 24
+        aligned_segments = (abs(bottom_centre(cnt) - bottom_centre(primary)) <= 30
+                            and y_overlap <= 0.25 * min(ph, bh))
+        if narrow_strips and y_overlap >= 0.5 * min(ph, bh) and x_gap <= 180 \
+                and cv2.contourArea(cnt) >= 0.25 * cv2.contourArea(primary):
+            merged.append(cnt)
+        elif aligned_segments:
+            merged.append(cnt)
+    return merged
+
+
+def _fit_centreline_x(contours: list, bottom_y: int,
+                      shape: tuple, y_min: int = 0) -> Optional[float]:
+    """Row-centre line fit over the lane contour(s) -> x at bottom row.
+
+    Per-row mean x of the filled lane mask (full contours, rows from
+    y_min: trapezoid x-clipping must not cut one adaptive edge strip
+    short and bias the centre, review P1-3), least-squares over the
+    lower 60% of the row span so an L-bend's top arm does not drag the
+    extrapolated bumper offset to the wrong side (review P2-5).
     """
     mask = np.zeros(shape, np.uint8)
     cv2.drawContours(mask, contours, -1, 255, cv2.FILLED)
     rows_y, rows_x = [], []
-    for y in range(shape[0]):
+    for y in range(max(0, y_min), shape[0]):
         xs = np.nonzero(mask[y])[0]
         if len(xs) >= 3:
             rows_y.append(y)
@@ -194,7 +304,8 @@ def _fit_centreline_x(contours: list, bottom_y: int,
         # Short dash segment: extrapolating a slope to the bottom row is
         # noise; report its mean centre instead.
         return float(xs.mean())
-    slope, intercept = np.polyfit(ys, xs, 1)
+    lower = ys >= ys.min() + 0.4 * (ys.max() - ys.min())
+    slope, intercept = np.polyfit(ys[lower], xs[lower], 1)
     return float(slope * bottom_y + intercept)
 
 
@@ -278,6 +389,7 @@ def process_bgr_frame(
     gray = cv2.GaussianBlur(gray_full, (5, 5), 0)
     dark = threshold_dark(gray, p)
     dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    dark_full = dark  # unclipped: contour shape judged before ROI slicing
     dark = cv2.bitwise_and(dark, roi_mask)
     edges = cv2.Canny(gray, p.canny_low, p.canny_high)
     edges = cv2.bitwise_and(edges, roi_mask)
@@ -311,21 +423,15 @@ def process_bgr_frame(
         return CvPipelineResult(0.0, 0.15, box is not None, target_box,
                                 target_source, coverage, stages)
 
-    contours = _filter_lane_contours(dark, p, roi_pixels)
+    contours = _filter_lane_contours(dark_full, p, roi_pixels, roi_mask)
     if not contours:
         # Dark pixels exist but none is lane-shaped (e.g. only a square
         # shadow patch): do not report its centroid as the lane. Low
         # confidence -> caller falls back to the IR line sensors.
         return CvPipelineResult(0.0, 0.15, box is not None, target_box,
                                 target_source, coverage, stages)
-    # Merge same-lane fragments before fitting (review P1-3): adaptive
-    # thresholding turns a wide lane into two equal edge strips, and
-    # fitting only contours[0] biased the offset by up to 0.23. Contours
-    # at least 60% of the largest kept area are treated as one lane;
-    # smaller kept contours are ignored as noise.
-    largest = cv2.contourArea(contours[0])
-    lane_contours = [c for c in contours if cv2.contourArea(c) >= 0.6 * largest]
-    centre_x = _fit_centreline_x(lane_contours, h - 1, dark.shape)
+    lane_contours = _merge_lane_fragments(contours, w)
+    centre_x = _fit_centreline_x(lane_contours, h - 1, dark.shape, roi_y0)
     if centre_x is None:
         # Fall back to the kept contours' centroid (the original method,
         # but restricted to the lane contours: a whole-mask centroid would

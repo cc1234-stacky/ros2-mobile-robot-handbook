@@ -178,13 +178,79 @@ def test_l_bend_lane_not_rejected():
     cv2.rectangle(frame, (305, 288), (500, 318), (25, 25, 25), -1)
     r = process_bgr_frame(frame)
     assert r.confidence >= 0.60
-    assert -0.15 < r.lane_offset < 0.4
+    assert abs(r.lane_offset) < 0.05
 
 
-def test_short_wide_dash_segment_not_rejected():
-    # Regression (review P1-1): 80x100 dash segment, aspect ~1.29.
+def test_aligned_dash_pair_not_rejected():
+    # Dashed line: aligned short segments together span the ROI.
+    frame = make_frame(lane=None)
+    cv2.rectangle(frame, (300, 288), (340, 360), (25, 25, 25), -1)
+    cv2.rectangle(frame, (300, 390), (340, 479), (25, 25, 25), -1)
+    r = process_bgr_frame(frame)
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset) < 0.08
+
+
+def test_single_compact_segment_is_low_confidence():
+    # A lone 80x100 segment is indistinguishable from a rectangle
+    # shadow (review round 3 #2); safety wins: IR fallback, no offset.
     frame = make_frame(lane=None)
     cv2.rectangle(frame, (280, 340), (360, 440), (25, 25, 25), -1)
+    r = process_bgr_frame(frame)
+    assert r.confidence < 0.60
+    assert r.lane_offset == 0.0
+
+
+def test_roi_clipped_square_shadow_at_bottom_corner_rejected():
+    # Regression (round 3 #1): square sliced by the trapezoid edge used
+    # to pass the rescue rule at offset -0.75 / confidence 0.95.
+    for x0 in (0, 20, 40, 440, 480):
+        frame = make_frame(lane=None, shadow=(x0, 330, x0 + 159, 479))
+        r = process_bgr_frame(frame)
+        assert r.confidence < 0.60, x0
+        assert r.lane_offset == 0.0
+
+
+def test_rectangle_and_ellipse_shadows_rejected():
+    # Regression (round 3 #2): aspect 1.25-1.8 compact shadows.
+    frame = make_frame(lane=None, shadow=(250, 340, 310, 430))  # 60x90
+    assert process_bgr_frame(frame).confidence < 0.60
+    frame = make_frame(lane=None)
+    cv2.ellipse(frame, (320, 440), (80, 50), 0, 0, 360, (70, 70, 70), -1)
+    assert process_bgr_frame(frame).confidence < 0.60
+
+
+def test_shadow_beside_lane_not_merged_into_fit():
+    # Regression (round 3 #2): area-ratio merging dragged offset +0.35.
+    frame = make_frame(lane=(300, 340), shadow=(420, 360, 485, 460))
+    r = process_bgr_frame(frame)
+    assert abs(r.lane_offset) < 0.08
+    # A parallel second line must not merge either.
+    frame = make_frame(lane=(300, 340))
+    cv2.rectangle(frame, (460, 288), (500, H - 1), (25, 25, 25), -1)
+    r = process_bgr_frame(frame)
+    assert abs(r.lane_offset) < 0.08
+
+
+def test_adaptive_eccentric_wide_lane_no_strip_bias():
+    # Regression (round 3 #3): xc=480 width=160, true offset +0.50;
+    # ROI-clipped right strip used to be dropped, giving +0.27.
+    frame = make_frame(lane=(400, 560))
+    r = process_bgr_frame(frame, CvPipelineParams(threshold_mode="adaptive"))
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset - 0.50) < 0.05
+
+
+@pytest.mark.parametrize("bottom,top", [(200, 170), (200, 150),
+                                        (180, 140), (160, 120)])
+def test_gentle_trapezoid_lane_not_rejected(bottom, top):
+    # Regression (round 3 #4): mild perspective taper, solidity 0.85+.
+    frame = make_frame(lane=None)
+    cv2.fillPoly(frame, [np.array([[320 - top // 2, 288],
+                                   [320 + top // 2, 288],
+                                   [320 + bottom // 2, H - 1],
+                                   [320 - bottom // 2, H - 1]])],
+                 (25, 25, 25))
     r = process_bgr_frame(frame)
     assert r.confidence >= 0.60
     assert abs(r.lane_offset) < 0.08
