@@ -94,12 +94,15 @@ void SerialWorker::onErrorOccurred()
     if (!port_ || port_->error() == QSerialPort::NoError)
         return;
     const QString message = port_->errorString();
-    // ResourceError usually means the USB cable was pulled; close so the
-    // UI can offer a clean reconnect instead of a half-open port. Queue the
+    // ResourceError usually means the USB cable was pulled; a pty/peer
+    // disappearing surfaces as ReadError instead (found by the pty test,
+    // review P2-7). Either way the link is dead: close so the UI can
+    // offer a clean reconnect instead of a half-open port. Queue the
     // close instead of running it inside the port's own signal emission,
     // and tag it with the port generation so a stale queued close cannot
     // tear down a port reopened in the meantime.
-    if (port_->error() == QSerialPort::ResourceError) {
+    if (port_->error() == QSerialPort::ResourceError
+        || port_->error() == QSerialPort::ReadError) {
         const int generation = portGeneration_;
         QMetaObject::invokeMethod(
             this,

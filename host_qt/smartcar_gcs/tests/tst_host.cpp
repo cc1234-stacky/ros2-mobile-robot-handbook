@@ -5,6 +5,7 @@
 
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -58,11 +59,12 @@ private slots:
 #ifdef Q_OS_LINUX
     void serialWorkerPtyOpenSendVelAndPeerClose()
     {
-        // Real open/send/close over a pty pair (review P2-1: the
-        // ResourceError/queued-close path had no coverage). Closing the
-        // master end makes the slave report an error; the worker must
-        // survive it (no delete-in-signal crash) and stay reusable.
-        const int master = ::posix_openpt(O_RDWR | O_NOCTTY);
+        // Real open/send/close over a pty pair (review P2-1/P2-7).
+        // Closing the master end makes the slave report an error; the
+        // worker must surface portError and close via its queued path
+        // *before* any manual closePort() call, without crashing (no
+        // delete-in-signal), and must stay reusable afterwards.
+        const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
         QVERIFY(master >= 0);
         QVERIFY(::grantpt(master) == 0);
         QVERIFY(::unlockpt(master) == 0);
@@ -72,24 +74,45 @@ private slots:
         SerialWorker worker;
         QSignalSpy openedSpy(&worker, &SerialWorker::portOpened);
         QSignalSpy closedSpy(&worker, &SerialWorker::portClosed);
+        QSignalSpy errorSpy(&worker, &SerialWorker::portError);
         worker.openPort(slave, 115200);
         QCOMPARE(openedSpy.count(), 1);
 
         worker.sendVel(0.5, 0.0);
-        QCoreApplication::processEvents();
-        char buf[64] = {};
-        const ssize_t n = ::read(master, buf, sizeof(buf) - 1);
-        QVERIFY(n > 0);
-        QVERIFY(QString::fromLocal8Bit(buf, int(n)).contains("$VEL"));
+        // Non-blocking read with a bounded wait: a missing frame must
+        // fail the test, not hang CI on a blocking fd.
+        QByteArray received;
+        for (int i = 0; i < 50 && !received.contains("$VEL"); ++i) {
+            QCoreApplication::processEvents();
+            pollfd pfd{master, POLLIN, 0};
+            if (::poll(&pfd, 1, 20) > 0 && (pfd.revents & POLLIN)) {
+                char buf[64] = {};
+                const ssize_t n = ::read(master, buf, sizeof(buf));
+                if (n > 0)
+                    received.append(buf, int(n));
+            }
+        }
+        QVERIFY(received.contains("$VEL"));
 
-        // Peer disappears: errorOccurred -> queued close must not crash,
-        // and a later closePort()/openPort() cycle still works.
+        // Peer disappears: errorOccurred -> queued close. Assert both
+        // signals arrive on their own, before any manual closePort().
         ::close(master);
-        QTest::qWait(200);
+        QTRY_VERIFY_WITH_TIMEOUT(errorSpy.count() >= 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(closedSpy.count() >= 1, 3000);
         QCoreApplication::processEvents();
+
+        // Reusable: a fresh pty open/send/close cycle still works.
+        const int master2 = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        QVERIFY(master2 >= 0);
+        QVERIFY(::grantpt(master2) == 0);
+        QVERIFY(::unlockpt(master2) == 0);
+        const QString slave2 = QString::fromLocal8Bit(::ptsname(master2));
+        worker.openPort(slave2, 115200);
+        QCOMPARE(openedSpy.count(), 2);
         worker.closePort();
+        QCOMPARE(closedSpy.count(), 2);
+        ::close(master2);
         QCoreApplication::processEvents();
-        QVERIFY(closedSpy.count() >= 1);
     }
 #endif
 
