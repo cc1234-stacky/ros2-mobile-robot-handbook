@@ -42,11 +42,13 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```bash
 socat -d -d pty,raw,echo=0,link=/tmp/vcar0 pty,raw,echo=0,link=/tmp/vcar1
 python3 tools/fake_mcu.py /tmp/vcar0     # simulated obstacle + IR sweep
-./build/smartcar_gcs                     # connect to /tmp/vcar1 @ 115200
+./build/smartcar_gcs                     # type /tmp/vcar1 in Port box @ 115200
 ```
 
-Or record a CSV once (Record CSV button) and replay it any time
-(Replay CSV) — replay feeds the identical UI path as live telemetry.
+The port selector is editable: choose a detected port from the dropdown
+or type a custom device path (such as `/tmp/vcar1`). Or record a CSV
+once (Record CSV button) and replay it any time (Replay CSV) — replay
+feeds the identical UI path as live telemetry.
 
 ## Design choices worth knowing
 
@@ -54,8 +56,9 @@ Or record a CSV once (Record CSV button) and replay it any time
   (`moveToThread`, not a `QThread` subclass) so `QSerialPort::readyRead`
   runs on that thread's event loop. The UI thread never touches the port;
   telemetry crosses via queued connections (`SensTelemetry` is a registered
-  metatype). Shutdown sends `$VEL,0,0`, closes the port, then
-  `quit()` + `wait()` — no "Destroyed while thread is still running".
+  metatype). Shutdown sends `$VEL,0,0`, flushes pending bytes with
+  `waitForBytesWritten` before closing the port, then `quit()` + `wait()`
+  — no "Destroyed while thread is still running".
 - **Framing**: `readyRead` chunks are fed to a capped (4 KiB)
   `FrameSplitter`; half frames reassemble, glued frames split on `\n`,
   overflow drops the oldest partial data and resynchronises. Rejected
@@ -65,19 +68,21 @@ Or record a CSV once (Record CSV button) and replay it any time
   e-stop still apply — this host only sends `$VEL` teleop, it does not
   tune PID and cannot override the e-stop. While connected, the current
   slider command is resent at 20 Hz so the watchdog does not brake the
-  car half a second after the slider is released; STOP zeroes the
-  sliders (the resend then holds 0,0), disconnect sends an explicit 0,0
-  before closing, and nothing is transmitted while disconnected.
-- **Rendering**: the plot redraws per sample but only walks a 15 s ring
-  buffer; invalid samples break the polyline. Threshold lines at 0.40 m /
-  0.18 m mirror the firmware buzzer bands.
+  car half a second after the slider is released; STOP zeroes both
+  sliders atomically with `QSignalBlocker` (no transient non-zero
+  steering frame) and holds `0,0`; disconnect sends an explicit `0,0`
+  and flushes it before closing; dead-link errors (`ResourceError`,
+  `ReadError`, `WriteError`) queue a safe close.
+- **Rendering**: the plot redraws per sample over a 15 s ring buffer;
+  invalid samples break the polyline. Threshold lines at 0.40 m / 0.18 m
+  mirror the firmware buzzer bands.
 
 ## Status
 
-Protocol layer and UI build and pass QTest in CI (`qt-host` job:
-`tst_protocol` protocol vectors, `tst_host` serial-worker failure paths
-and `$VEL` resend-timer wiring). The fake-MCU script and the CSV
-record/replay path have only been exercised manually so far — there is
-no automated test for them in CI yet, so they are not claimed as
-verified. On-car validation (real USB-serial link, demo GIF) is still
-TODO — nothing here claims otherwise.
+Protocol layer, `SerialWorker`, and UI build and pass QTest in CI
+(`qt-host` job: `tst_protocol` protocol vectors, `tst_host` editable
+port resolution, `stopCar()` signal-blocking, `SceneMapView` bounds,
+and Linux pty `$SENS` RX / `$VEL` TX / flush-on-close / peer-close
+coverage). The fake-MCU script and CSV record/replay path have not yet
+been automated in CI, and **on-car validation (real USB-serial link,
+demo GIF) is still TODO** — nothing here claims otherwise.

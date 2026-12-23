@@ -174,6 +174,37 @@ source /opt/ros/humble/setup.bash
 ros2 launch launch/smartcar_full_stack.launch.py
 ```
 
+### 步骤 3：独立 Qt 6 上位机（[`host_qt/smartcar_gcs/`](./host_qt/smartcar_gcs/)）编译、测试与虚拟串口联调
+
+仓库提供独立于 ROS 2 `colcon` 的 **Qt 6 Widgets 地面站上位机**，直接通过同一套 `$SENS` / `$VEL` 异或串口协议与下位机通信，提供 2D 障碍物与四路红外场景视图、15 s 实时超声曲线、20 Hz 速度指令保活、CSV 录制/回放，以及支持手动输入虚拟串口路径（如 `socat` 创建的 `/tmp/vcar1`）的可编辑端口选择框：
+
+```bash
+# Ubuntu 24.04 依赖：sudo apt install qt6-base-dev libqt6serialport6-dev cmake g++
+cd host_qt/smartcar_gcs
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+
+# 无真机时配合虚拟串口与模拟下位机联调：
+socat -d -d pty,raw,echo=0,link=/tmp/vcar0 pty,raw,echo=0,link=/tmp/vcar1
+python3 tools/fake_mcu.py /tmp/vcar0
+./build/smartcar_gcs   # 在 Port 输入框填写 /tmp/vcar1 @ 115200
+```
+
+> **当前验证口径**：Qt 6 上位机已完成协议向量、串口工作线程（含 Linux `pty` `$SENS`/`$VEL` 收发与断链恢复）及 UI 行为的自动化 QTest（CI `qt-host` job 覆盖）；**尚未连接真实小车硬件做实机联调**，详细说明见 [`host_qt/smartcar_gcs/README.md`](./host_qt/smartcar_gcs/README.md)。
+
+### 步骤 4：OpenCV 视觉流水线单测与评测脚本（[`tools/vision_eval.py`](./tools/vision_eval.py)）
+
+live 视觉节点实际调用 [`src/vision_cv_pipeline.py`](./src/vision_cv_pipeline.py)（梯形 ROI、fixed/Otsu/adaptive 二值化、轮廓形状与按行中心线拟合、HSV 红标与模板回退），配套合成帧回归单测与离线评测脚本：
+
+```bash
+pip install opencv-python-headless numpy pytest
+python3 -m pytest tests/test_vision_pipeline.py -v
+python3 tools/vision_eval.py --synthetic   # 合成帧 harness 回归校验（非实车精度）
+```
+
+> **当前验证口径**：`tests/test_vision_pipeline.py` 与 `tools/vision_eval.py --synthetic` 均基于**合成标注图像**（CI `vision-tests` job 覆盖），用于校验算法几何逻辑与评测管线，**不代表实车摄像头实测精度**；真实帧需按 [`tests/data/vision/README.md`](./tests/data/vision/README.md) 采集并标注 `labels.csv` 后再运行 `python3 tools/vision_eval.py`。
+
 ---
 
 ## 5. 核心通信接口速览

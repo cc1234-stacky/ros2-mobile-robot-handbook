@@ -111,6 +111,37 @@ source /opt/ros/humble/setup.bash
 ros2 launch launch/smartcar_full_stack.launch.py
 ```
 
+### Step 3: Standalone Qt 6 Ground Station ([`host_qt/smartcar_gcs/`](./host_qt/smartcar_gcs/))
+
+A standalone Qt 6 Widgets ground station (independent of ROS 2 / `colcon`) speaks the exact same `$SENS` / `$VEL` XOR UART protocol directly with the MCU, featuring a 2D obstacle/IR scene view, 15 s rolling ultrasonic plot, 20 Hz `$VEL` watchdog keepalive, CSV record/replay, and an editable port box accepting custom device paths (such as `socat` `/tmp/vcar1`):
+
+```bash
+# Ubuntu 24.04 deps: sudo apt install qt6-base-dev libqt6serialport6-dev cmake g++
+cd host_qt/smartcar_gcs
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+
+# No hardware? Run with a virtual serial pair and fake_mcu.py:
+socat -d -d pty,raw,echo=0,link=/tmp/vcar0 pty,raw,echo=0,link=/tmp/vcar1
+python3 tools/fake_mcu.py /tmp/vcar0
+./build/smartcar_gcs   # enter /tmp/vcar1 @ 115200 in the editable Port box
+```
+
+> **Verification scope**: Protocol vectors, `SerialWorker` (including Linux `pty` `$SENS`/`$VEL` I/O and peer-close recovery), and UI guards are covered by offscreen QTest in CI (`qt-host` job). **Not yet tested on physical car hardware** — see [`host_qt/smartcar_gcs/README.md`](./host_qt/smartcar_gcs/README.md) for details.
+
+### Step 4: OpenCV Vision Pipeline Tests & Evaluation Harness ([`tools/vision_eval.py`](./tools/vision_eval.py))
+
+The live vision node runs [`src/vision_cv_pipeline.py`](./src/vision_cv_pipeline.py) (trapezoid ROI, fixed/Otsu/adaptive thresholding, resolution-normalized contour filtering, row-centre fit, HSV red marker + template fallback), paired with synthetic-frame pytest regressions and an evaluation harness:
+
+```bash
+pip install opencv-python-headless numpy pytest
+python3 -m pytest tests/test_vision_pipeline.py -v
+python3 tools/vision_eval.py --synthetic   # synthetic harness check (not real-camera accuracy)
+```
+
+> **Verification scope**: Both `tests/test_vision_pipeline.py` and `tools/vision_eval.py --synthetic` run on **labelled synthetic frames** (covered by CI `vision-tests` job) to verify geometry and harness wiring; **real-camera frames have not been captured yet** and synthetic numbers must not be quoted as real-world accuracy. See [`tests/data/vision/README.md`](./tests/data/vision/README.md) for collecting a real dataset (`labels.csv`).
+
 ---
 
 ## 4. Documentation Index
