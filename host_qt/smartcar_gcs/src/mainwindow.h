@@ -1,0 +1,64 @@
+#pragma once
+
+#include <QMainWindow>
+#include <QThread>
+
+#include "protocol.h"
+
+class QComboBox;
+class QLabel;
+class QPushButton;
+class QSlider;
+class QTimer;
+class CsvRecorder;
+class SceneMapView;
+class SerialWorker;
+class TelemetryPlot;
+
+// QMainWindow shell: connection toolbar on top, QGraphicsView scene in the
+// centre, QPainter telemetry plot in a dock, status bar with frame rate and
+// rejected-frame count. All serial I/O happens in SerialWorker's thread;
+// this window only renders, coalesced by a 30 Hz refresh timer.
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+private slots:
+    void refreshPorts();
+    void toggleConnection();
+    void onTelemetry(const SensTelemetry &frame);
+    void onFrameRejected();
+    void sendVelFromSliders();
+    void stopCar();
+    void toggleRecording(bool on);
+    void startReplay();
+    void refreshStatusBar();
+
+private:
+    void setConnectedUi(bool connected);
+
+    QThread workerThread_;
+    SerialWorker *worker_ = nullptr;
+    CsvRecorder *recorder_ = nullptr;
+
+    QComboBox *portBox_ = nullptr;
+    QComboBox *baudBox_ = nullptr;
+    QPushButton *connectButton_ = nullptr;
+    QPushButton *recordButton_ = nullptr;
+    QSlider *linearSlider_ = nullptr;
+    QSlider *angularSlider_ = nullptr;
+    QLabel *velLabel_ = nullptr;
+    QLabel *statusLabel_ = nullptr;
+    SceneMapView *sceneView_ = nullptr;
+    TelemetryPlot *plot_ = nullptr;
+    QTimer *statusTimer_ = nullptr;
+
+    bool connected_ = false;
+    SensTelemetry latest_;
+    bool hasLatest_ = false;
+    int framesThisSecond_ = 0;
+    int frameRate_ = 0;
+    int rejectedCount_ = 0;
+};
