@@ -36,10 +36,21 @@ MainWindow::MainWindow(QWidget *parent)
     connect(worker_, &SerialWorker::portOpened, this, [this](const QString &name) {
         connected_ = true;
         setConnectedUi(true);
+        // Start the 20 Hz $VEL resend (firmware 500 ms watchdog). Sliders
+        // were zeroed on the previous disconnect, so this begins by
+        // sending 0,0 until the user actually moves a slider.
+        if (velTimer_)
+            velTimer_->start();
         statusBar()->showMessage(tr("Connected to %1").arg(name), 3000);
     });
     connect(worker_, &SerialWorker::portClosed, this, [this] {
         connected_ = false;
+        if (velTimer_)
+            velTimer_->stop();
+        // Zero the sliders so a reconnect cannot resurrect a stale speed
+        // command. connected_ is already false, so this sends nothing.
+        linearSlider_->setValue(0);
+        angularSlider_->setValue(0);
         setConnectedUi(false);
     });
     connect(worker_, &SerialWorker::portError, this, [this](const QString &message) {
@@ -129,11 +140,23 @@ MainWindow::MainWindow(QWidget *parent)
     connect(statusTimer_, &QTimer::timeout, this, &MainWindow::refreshStatusBar);
     statusTimer_->start();
 
+    // $VEL keepalive: resend the current slider command at 20 Hz while
+    // connected (same rate as the ROS pid node's /cmd_vel), well inside
+    // the firmware's 500 ms watchdog. Started/stopped with the port;
+    // sendVelFromSliders() also re-checks connected_, so it can never
+    // transmit while disconnected. After STOP the sliders sit at 0 and
+    // this keeps resending 0,0, holding the car stopped.
+    velTimer_ = new QTimer(this);
+    velTimer_->setInterval(50);
+    connect(velTimer_, &QTimer::timeout, this, &MainWindow::sendVelFromSliders);
+
     setConnectedUi(false);
 }
 
 MainWindow::~MainWindow()
 {
+    if (velTimer_)
+        velTimer_->stop();
     // Stop the car before the link goes away, then shut the worker thread
     // down cleanly (quit + wait avoids "Destroyed while thread is running").
     if (connected_)
@@ -162,6 +185,10 @@ void MainWindow::refreshPorts()
 void MainWindow::toggleConnection()
 {
     if (connected_) {
+        // Stop resending first, then send one explicit 0,0 (stopCar) ahead
+        // of the queued close, so the car is stopped before the link drops
+        // rather than relying on the firmware watchdog.
+        velTimer_->stop();
         stopCar();
         QMetaObject::invokeMethod(worker_, "closePort", Qt::QueuedConnection);
         return;

@@ -54,6 +54,10 @@ private:
     SceneMapView *sceneView_ = nullptr;
     TelemetryPlot *plot_ = nullptr;
     QTimer *statusTimer_ = nullptr;
+    // 20 Hz $VEL resend while connected: the firmware brakes after
+    // 500 ms without a valid $VEL frame (watchdog), so a single frame on
+    // slider release would stop the car half a second later.
+    QTimer *velTimer_ = nullptr;
 
     bool connected_ = false;
     SensTelemetry latest_;

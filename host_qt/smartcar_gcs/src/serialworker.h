@@ -33,6 +33,14 @@ private slots:
     void onErrorOccurred();
 
 private:
+    // Disconnect, close and deleteLater() the current port and null port_.
+    // Safe to call from the port's own errorOccurred slot (no synchronous
+    // delete of the signal sender).
+    void discardPort();
+
     QSerialPort *port_ = nullptr;
+    // Bumped on every discard so a queued close (ResourceError path) can
+    // tell whether it still refers to the current port.
+    int portGeneration_ = 0;
     protocol::FrameSplitter splitter_;
 };

@@ -29,3 +29,14 @@ enable_testing()
 add_executable(tst_protocol tests/tst_protocol.cpp)
 target_link_libraries(tst_protocol PRIVATE gcs_protocol Qt6::Test)
 add_test(NAME tst_protocol COMMAND tst_protocol)
+
+add_executable(tst_host
+    tests/tst_host.cpp
+    src/mainwindow.cpp
+    src/serialworker.cpp
+    src/telemetryplot.cpp
+    src/scenemapview.cpp
+    src/csvrecorder.cpp
+)
+target_link_libraries(tst_host PRIVATE gcs_protocol Qt6::Widgets Qt6::SerialPort Qt6::Test)
+add_test(NAME tst_host COMMAND tst_host)

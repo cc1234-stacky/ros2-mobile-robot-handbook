@@ -1,5 +1,6 @@
 #include "serialworker.h"
 
+#include <QMetaObject>
 #include <QSerialPort>
 
 SerialWorker::SerialWorker(QObject *parent)
@@ -23,15 +24,21 @@ void SerialWorker::openPort(const QString &portName, int baudRate)
     port_->setParity(QSerialPort::NoParity);
     port_->setStopBits(QSerialPort::OneStop);
     port_->setFlowControl(QSerialPort::NoFlowControl);
-    connect(port_, &QSerialPort::readyRead, this, &SerialWorker::onReadyRead);
-    connect(port_, &QSerialPort::errorOccurred, this, &SerialWorker::onErrorOccurred);
     splitter_.clear();
     if (!port_->open(QIODevice::ReadWrite)) {
-        emit portError(tr("Cannot open %1: %2").arg(portName, port_->errorString()));
-        delete port_;
-        port_ = nullptr;
+        const QString message =
+            tr("Cannot open %1: %2").arg(portName, port_->errorString());
+        // Signals are connected only after a successful open (below), so
+        // a synchronous errorOccurred from inside open() cannot re-enter
+        // onErrorOccurred, double-report the failure, or queue a close
+        // for a port that never opened. Cleanup is still deleteLater()
+        // via discardPort(), never an inline delete.
+        discardPort();
+        emit portError(message);
         return;
     }
+    connect(port_, &QSerialPort::readyRead, this, &SerialWorker::onReadyRead);
+    connect(port_, &QSerialPort::errorOccurred, this, &SerialWorker::onErrorOccurred);
     emit portOpened(portName);
 }
 
@@ -39,11 +46,25 @@ void SerialWorker::closePort()
 {
     if (!port_)
         return;
-    if (port_->isOpen())
-        port_->close();
-    delete port_;
-    port_ = nullptr;
+    discardPort();
     emit portClosed();
+}
+
+void SerialWorker::discardPort()
+{
+    if (!port_)
+        return;
+    ++portGeneration_;  // invalidate any queued close for this port
+    QSerialPort *port = port_;
+    port_ = nullptr;
+    // Never `delete port` here: closePort() can be reached from the port's
+    // own errorOccurred signal, and destroying the sender inside
+    // QMetaObject::activate() is a use-after-free. Disconnect + close now,
+    // let the event loop delete it via deleteLater().
+    disconnect(port, nullptr, this, nullptr);
+    if (port->isOpen())
+        port->close();
+    port->deleteLater();
 }
 
 void SerialWorker::sendVel(double linearXMps, double angularZRadps)
@@ -55,6 +76,8 @@ void SerialWorker::sendVel(double linearXMps, double angularZRadps)
 
 void SerialWorker::onReadyRead()
 {
+    if (!port_)
+        return;
     splitter_.feed(port_->readAll());
     QByteArray line;
     while (splitter_.nextLine(&line)) {
@@ -72,8 +95,19 @@ void SerialWorker::onErrorOccurred()
         return;
     const QString message = port_->errorString();
     // ResourceError usually means the USB cable was pulled; close so the
-    // UI can offer a clean reconnect instead of a half-open port.
-    if (port_->error() == QSerialPort::ResourceError)
-        closePort();
+    // UI can offer a clean reconnect instead of a half-open port. Queue the
+    // close instead of running it inside the port's own signal emission,
+    // and tag it with the port generation so a stale queued close cannot
+    // tear down a port reopened in the meantime.
+    if (port_->error() == QSerialPort::ResourceError) {
+        const int generation = portGeneration_;
+        QMetaObject::invokeMethod(
+            this,
+            [this, generation] {
+                if (generation == portGeneration_)
+                    closePort();
+            },
+            Qt::QueuedConnection);
+    }
     emit portError(message);
 }
