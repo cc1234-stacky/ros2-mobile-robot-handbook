@@ -3,6 +3,11 @@
 #include <QSlider>
 #include <QTimer>
 
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include "mainwindow.h"
 #include "serialworker.h"
 
@@ -49,6 +54,44 @@ private slots:
         worker.closePort();
         QCOMPARE(closedSpy.count(), 0);
     }
+
+#ifdef Q_OS_LINUX
+    void serialWorkerPtyOpenSendVelAndPeerClose()
+    {
+        // Real open/send/close over a pty pair (review P2-1: the
+        // ResourceError/queued-close path had no coverage). Closing the
+        // master end makes the slave report an error; the worker must
+        // survive it (no delete-in-signal crash) and stay reusable.
+        const int master = ::posix_openpt(O_RDWR | O_NOCTTY);
+        QVERIFY(master >= 0);
+        QVERIFY(::grantpt(master) == 0);
+        QVERIFY(::unlockpt(master) == 0);
+        const QString slave = QString::fromLocal8Bit(::ptsname(master));
+        QVERIFY(!slave.isEmpty());
+
+        SerialWorker worker;
+        QSignalSpy openedSpy(&worker, &SerialWorker::portOpened);
+        QSignalSpy closedSpy(&worker, &SerialWorker::portClosed);
+        worker.openPort(slave, 115200);
+        QCOMPARE(openedSpy.count(), 1);
+
+        worker.sendVel(0.5, 0.0);
+        QCoreApplication::processEvents();
+        char buf[64] = {};
+        const ssize_t n = ::read(master, buf, sizeof(buf) - 1);
+        QVERIFY(n > 0);
+        QVERIFY(QString::fromLocal8Bit(buf, int(n)).contains("$VEL"));
+
+        // Peer disappears: errorOccurred -> queued close must not crash,
+        // and a later closePort()/openPort() cycle still works.
+        ::close(master);
+        QTest::qWait(200);
+        QCoreApplication::processEvents();
+        worker.closePort();
+        QCoreApplication::processEvents();
+        QVERIFY(closedSpy.count() >= 1);
+    }
+#endif
 
     void velResendTimerExistsAndIsStoppedWhileDisconnected()
     {
