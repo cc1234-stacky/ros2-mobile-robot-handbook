@@ -53,7 +53,12 @@ def synthetic_dataset(n: int = 40, seed: int = 7):
         frame = np.clip(frame.astype(np.float32) + noise, 0, 255).astype(np.uint8)
         target = 1 if i % 3 == 0 else 0
         if target:
-            cv2.rectangle(frame, (70, 330), (160, 430), (35, 35, 225), -1)
+            # Place the red marker on the opposite half of the ROI from the
+            # lane so synthetic target frames never occlude the black tape.
+            if cx < 320:
+                cv2.rectangle(frame, (470, 330), (560, 430), (35, 35, 225), -1)
+            else:
+                cv2.rectangle(frame, (70, 330), (160, 430), (35, 35, 225), -1)
         items.append((f"synthetic_{i:03d}", frame, offset, target))
     return items
 
@@ -152,6 +157,14 @@ def main() -> int:
     print(f"  red precision   : {m['precision']:.3f}")
     print(f"  red recall      : {m['recall']:.3f}")
     print(f"  mean time/frame : {m['ms_per_frame']:.2f} ms")
+    if args.synthetic:
+        if m["offset_mae"] > 0.03 or m["precision"] < 1.0 or m["recall"] < 1.0:
+            print(
+                "[FAIL] synthetic harness metric check failed "
+                "(expected offset_mae <= 0.03, precision == 1.0, recall == 1.0)",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 

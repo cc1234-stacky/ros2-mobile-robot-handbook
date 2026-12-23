@@ -368,3 +368,195 @@ def test_entrypoint_loads_sibling_pipeline_in_colcon_layout(tmp_path):
 def test_empty_frame_safe():
     r = process_bgr_frame(np.zeros((0, 0, 3), np.uint8))
     assert r.confidence == 0.0 and not r.target_detected
+
+
+@pytest.mark.parametrize("lane,mode,expected", [
+    ((300, 340), "fixed", 0.0),
+    ((300, 340), "adaptive", 0.0),
+    ((460, 500), "fixed", 0.50),
+    ((460, 500), "adaptive", 0.50),
+    ((500, 540), "fixed", 0.625),
+    ((500, 540), "adaptive", 0.625),
+    ((100, 140), "fixed", -0.625),
+    ((400, 560), "adaptive", 0.50),
+    ((440, 600), "adaptive", 0.625),
+])
+def test_continuous_lane_extending_to_top_of_frame(lane, mode, expected):
+    # Regression (P1-3): lanes extending all the way to y=0 used to fail
+    # the full-frame ROI overlap ratio or drop the outer adaptive strip.
+    frame = np.full((H, W, 3), 235, np.uint8)
+    cv2.rectangle(frame, (lane[0], 0), (lane[1], H - 1), (25, 25, 25), -1)
+    r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset - expected) < 0.05
+
+
+def test_full_height_perspective_trapezoid_lane():
+    frame = np.full((H, W, 3), 235, np.uint8)
+    cv2.fillPoly(frame, [np.array([[310, 0], [330, 0], [400, H - 1], [240, H - 1]])],
+                 (25, 25, 25))
+    for mode in ("fixed", "adaptive"):
+        r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+        assert r.confidence >= 0.60
+        assert abs(r.lane_offset) < 0.05
+
+
+def test_320x240_resolution_lanes_and_shadows():
+    # Regression (P1-4): pixel thresholds and kernels scale with (W, H),
+    # so 320x240 frames behave consistently with 640x480.
+    w, h = 320, 240
+    for lane, mode, expected in [
+        ((150, 170), "fixed", 0.0),
+        ((150, 170), "adaptive", 0.0),
+        ((230, 250), "fixed", 0.50),
+        ((70, 90), "fixed", -0.50),
+        ((200, 280), "adaptive", 0.50),
+    ]:
+        frame = np.full((h, w, 3), 235, np.uint8)
+        cv2.rectangle(frame, (lane[0], 0), (lane[1], h - 1), (25, 25, 25), -1)
+        r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+        assert r.confidence >= 0.60, (lane, mode)
+        assert abs(r.lane_offset - expected) < 0.06, (lane, mode, r.lane_offset)
+
+    # 320x240 perspective trapezoid
+    frame = np.full((h, w, 3), 235, np.uint8)
+    cv2.fillPoly(frame, [np.array([[155, 144], [165, 144], [210, h - 1], [110, h - 1]])],
+                 (25, 25, 25))
+    for mode in ("fixed", "adaptive"):
+        r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+        assert r.confidence >= 0.60
+        assert abs(r.lane_offset) < 0.06
+
+    # 320x240 thin diagonal (6px = half of 12px @ 640x480)
+    frame = np.full((h, w, 3), 235, np.uint8)
+    cv2.line(frame, (150, 144), (230, h - 1), (25, 25, 25), 6)
+    r = process_bgr_frame(frame)
+    assert r.confidence >= 0.60
+    assert 0.30 < r.lane_offset < 0.55
+
+    # 320x240 dashed lane (fixed & adaptive)
+    frame = np.full((h, w, 3), 235, np.uint8)
+    cv2.rectangle(frame, (150, 144), (170, 180), (25, 25, 25), -1)
+    cv2.rectangle(frame, (150, 195), (170, h - 1), (25, 25, 25), -1)
+    for mode in ("fixed", "adaptive"):
+        r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+        assert r.confidence >= 0.60
+        assert abs(r.lane_offset) < 0.06
+
+    # 320x240 shadows rejected
+    sq = np.full((h, w, 3), 235, np.uint8)
+    cv2.rectangle(sq, (45, 150), (125, 230), (70, 70, 70), -1)
+    assert process_bgr_frame(sq).confidence < 0.60
+
+    dual_h = np.full((h, w, 3), 235, np.uint8)
+    cv2.rectangle(dual_h, (60, 150), (260, 172), (70, 70, 70), -1)
+    cv2.rectangle(dual_h, (60, 210), (260, 232), (70, 70, 70), -1)
+    assert process_bgr_frame(dual_h).confidence < 0.60
+
+    ell = np.full((h, w, 3), 235, np.uint8)
+    cv2.ellipse(ell, (160, h - 1), (45, 80), 0, 0, 360, (70, 70, 70), -1)
+    assert process_bgr_frame(ell).confidence < 0.60
+
+
+def test_horizontal_dual_shadows_rejected():
+    # Regression (P1-4): two stacked horizontal bars used to pair as a
+    # dashed line and report high confidence.
+    for x0, x1 in ((120, 520), (230, 410)):
+        frame = make_frame(lane=None)
+        cv2.rectangle(frame, (x0, 300), (x1, 345), (70, 70, 70), -1)
+        cv2.rectangle(frame, (x0, 420), (x1, 465), (70, 70, 70), -1)
+        r = process_bgr_frame(frame)
+        assert r.confidence < 0.60, (x0, x1)
+        assert r.lane_offset == 0.0
+
+
+def test_bottom_touching_shadows_rejected():
+    # Regression (P1-4): wide horizontal bottom shadow and bottom-touching
+    # elliptical/domed shadows used to pass elongated or taper checks.
+    wide = make_frame(lane=None, shadow=(180, 350, 460, H - 1))
+    assert process_bgr_frame(wide).confidence < 0.60
+
+    for ry in (160, 195):
+        ell = make_frame(lane=None)
+        cv2.ellipse(ell, (320, H - 1), (95, ry), 0, 0, 360, (70, 70, 70), -1)
+        assert process_bgr_frame(ell).confidence < 0.60, ry
+
+    # With a real lane present, a bottom-touching ellipse beside it must
+    # not drag the lane offset.
+    with_lane = make_frame(lane=(300, 340))
+    cv2.ellipse(with_lane, (150, H - 1), (80, 150), 0, 0, 360, (70, 70, 70), -1)
+    r = process_bgr_frame(with_lane)
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset) < 0.06
+
+
+@pytest.mark.parametrize("mode", ["fixed", "adaptive"])
+def test_thin_parallel_lines_not_merged(mode):
+    # Regression (P1-4): two separate 18px parallel lines with bright floor
+    # between them must NOT be merged like adaptive dual edge strips.
+    frame = make_frame(lane=None)
+    cv2.rectangle(frame, (260, 288), (278, H - 1), (25, 25, 25), -1)
+    cv2.rectangle(frame, (380, 288), (398, H - 1), (25, 25, 25), -1)
+    r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+    assert r.confidence >= 0.60
+    # Left line centre is x=269 (offset -0.159), closer to centre than x=389 (+0.216).
+    assert abs(r.lane_offset - (-0.159)) < 0.05
+
+
+@pytest.mark.parametrize("mode", ["fixed", "adaptive"])
+def test_steep_diagonal_and_diagonal_dashed_lanes(mode):
+    # Regression (P1-4): steep diagonal and diagonal dashed lanes survive.
+    diag = make_frame(lane=None)
+    cv2.line(diag, (200, 288), (520, H - 1), (25, 25, 25), 20)
+    r = process_bgr_frame(diag, CvPipelineParams(threshold_mode=mode))
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset - 0.625) < 0.08
+
+    ddash = make_frame(lane=None)
+    cv2.line(ddash, (260, 288), (310, 355), (25, 25, 25), 24)
+    cv2.line(ddash, (335, 390), (390, H - 1), (25, 25, 25), 24)
+    r2 = process_bgr_frame(ddash, CvPipelineParams(threshold_mode=mode))
+    assert r2.confidence >= 0.60
+    assert abs(r2.lane_offset - 0.219) < 0.08
+
+
+@pytest.mark.parametrize("width", [20, 40, 60, 80])
+def test_adaptive_dashed_lanes_not_rejected(width):
+    # Regression (P1-4): adaptive thresholding on dashed lanes (including
+    # 80px wide dashes whose aspect ~1.11 fell below the old 1.15 floor).
+    frame = make_frame(lane=None)
+    cv2.rectangle(frame, (320 - width // 2, 288), (320 + width // 2, 355), (25, 25, 25), -1)
+    cv2.rectangle(frame, (320 - width // 2, 390), (320 + width // 2, H - 1), (25, 25, 25), -1)
+    r = process_bgr_frame(frame, CvPipelineParams(threshold_mode="adaptive"))
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset) < 0.06
+
+
+def test_eccentric_perspective_trapezoids_fixed_and_adaptive():
+    for pts, expected in [
+        ([[370, 288], [410, 288], [560, H - 1], [400, H - 1]], 0.50),
+        ([[230, 288], [270, 288], [240, H - 1], [80, H - 1]], -0.50),
+        ([[290, 288], [350, 288], [420, H - 1], [220, H - 1]], 0.0),
+    ]:
+        frame = make_frame(lane=None)
+        cv2.fillPoly(frame, [np.array(pts)], (25, 25, 25))
+        for mode in ("fixed", "adaptive"):
+            r = process_bgr_frame(frame, CvPipelineParams(threshold_mode=mode))
+            assert r.confidence >= 0.60
+            assert abs(r.lane_offset - expected) < 0.06
+
+
+@pytest.mark.parametrize("mode", ["fixed", "otsu", "adaptive"])
+def test_vision_eval_synthetic_metrics(mode):
+    # Regression (P2): synthetic red marker must not occlude the lane and
+    # eval harness metrics must stay tight across threshold modes.
+    tools_dir = os.path.join(os.path.dirname(__file__), "..", "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import vision_eval
+
+    items = vision_eval.synthetic_dataset()
+    m = vision_eval.evaluate(items, CvPipelineParams(threshold_mode=mode))
+    assert m["offset_mae"] <= 0.03, (mode, m)
+    assert m["precision"] == 1.0, (mode, m)
+    assert m["recall"] == 1.0, (mode, m)
