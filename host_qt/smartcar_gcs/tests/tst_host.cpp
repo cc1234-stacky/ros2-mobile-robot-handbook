@@ -1,5 +1,13 @@
 #include <QtTest>
 
+#include <QComboBox>
+#include <QGraphicsItem>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
+#include <QGraphicsSimpleTextItem>
+#include <QLabel>
+#include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
 
@@ -10,6 +18,8 @@
 #endif
 
 #include "mainwindow.h"
+#include "protocol.h"
+#include "scenemapview.h"
 #include "serialworker.h"
 
 // Host-level regression tests (run offscreen, no car attached):
@@ -101,7 +111,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(closedSpy.count() >= 1, 3000);
         QCoreApplication::processEvents();
 
-        // Reusable: a fresh pty open/send/close cycle still works.
+        // Reusable: a fresh pty open/send/close cycle still works, including
+        // flushAndClosePort() delivering a stop frame before closing.
         const int master2 = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
         QVERIFY(master2 >= 0);
         QVERIFY(::grantpt(master2) == 0);
@@ -109,12 +120,224 @@ private slots:
         const QString slave2 = QString::fromLocal8Bit(::ptsname(master2));
         worker.openPort(slave2, 115200);
         QCOMPARE(openedSpy.count(), 2);
-        worker.closePort();
+        worker.sendVel(0.0, 0.0);
+        worker.flushAndClosePort(200);
         QCOMPARE(closedSpy.count(), 2);
+
+        QByteArray stopBytes;
+        for (int i = 0; i < 30 && !stopBytes.contains("$VEL,0.000,0.000,"); ++i) {
+            pollfd pfd{master2, POLLIN, 0};
+            if (::poll(&pfd, 1, 10) > 0 && (pfd.revents & POLLIN)) {
+                char buf[64] = {};
+                const ssize_t n = ::read(master2, buf, sizeof(buf));
+                if (n > 0)
+                    stopBytes.append(buf, int(n));
+            }
+        }
+        QVERIFY(stopBytes.contains("$VEL,0.000,0.000,"));
         ::close(master2);
         QCoreApplication::processEvents();
     }
+
+    void serialWorkerPtyReceivesSensAndRejectsCorrupt()
+    {
+        // P2: exercise live readyRead -> FrameSplitter -> parseSensFrame
+        // over a real pty pair (split frame, corrupt checksum, invalid range).
+        qRegisterMetaType<SensTelemetry>("SensTelemetry");
+        const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        QVERIFY(master >= 0);
+        QVERIFY(::grantpt(master) == 0);
+        QVERIFY(::unlockpt(master) == 0);
+        const QString slave = QString::fromLocal8Bit(::ptsname(master));
+        QVERIFY(!slave.isEmpty());
+
+        SerialWorker worker;
+        QSignalSpy openedSpy(&worker, &SerialWorker::portOpened);
+        QSignalSpy rxSpy(&worker, &SerialWorker::telemetryReceived);
+        QSignalSpy rejSpy(&worker, &SerialWorker::frameRejected);
+        worker.openPort(slave, 115200);
+        QCOMPARE(openedSpy.count(), 1);
+
+        const QByteArray f1 = protocol::makeSensFrame(36.4, QStringLiteral("0110"));
+        const QByteArray bad = "$SENS,36.4,0110,FF\n";
+        const QByteArray f2 = protocol::makeSensFrame(-1.0, QStringLiteral("1001"));
+
+        // Send f1 split across two writes to exercise incremental framing.
+        QVERIFY(::write(master, f1.constData(), 7) == 7);
+        QCoreApplication::processEvents();
+        const QByteArray rest = f1.mid(7) + bad + f2;
+        QVERIFY(::write(master, rest.constData(), size_t(rest.size())) == rest.size());
+
+        QTRY_COMPARE_WITH_TIMEOUT(rxSpy.count(), 2, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(rejSpy.count(), 1, 3000);
+
+        const auto t1 = rxSpy.at(0).at(0).value<SensTelemetry>();
+        QVERIFY(qAbs(t1.distanceM - 0.364) < 1e-6);
+        QCOMPARE(t1.irMask, 0b0110);
+
+        const auto t2 = rxSpy.at(1).at(0).value<SensTelemetry>();
+        QVERIFY(!t2.rangeValid());
+        QCOMPARE(t2.irMask, 0b1001);
+
+        worker.closePort();
+        ::close(master);
+        QCoreApplication::processEvents();
+    }
+
+    void mainWindowPtyStopCarSendsOnlyZeroFrame()
+    {
+        // P1-1 + P1-2 end-to-end on pty: connect via editable portBox custom
+        // path, set non-zero linear & angular sliders, invoke stopCar(),
+        // verify NO intermediate (0.000, non-zero-ang) frame is sent, and
+        // disconnect flushes the stop frame cleanly.
+        const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        QVERIFY(master >= 0);
+        QVERIFY(::grantpt(master) == 0);
+        QVERIFY(::unlockpt(master) == 0);
+        const QString slave = QString::fromLocal8Bit(::ptsname(master));
+        QVERIFY(!slave.isEmpty());
+
+        MainWindow window;
+        auto *portBox = window.findChild<QComboBox *>(QStringLiteral("portBox"));
+        QVERIFY(portBox != nullptr);
+        QVERIFY(portBox->isEditable());
+        portBox->setEditText(slave);
+        QCOMPARE(window.selectedPortName(), slave);
+
+        auto *connectBtn = window.findChild<QPushButton *>(QStringLiteral("connectButton"));
+        QVERIFY(connectBtn != nullptr);
+        connectBtn->click();
+
+        auto *linSlider = window.findChild<QSlider *>(QStringLiteral("linearSlider"));
+        auto *angSlider = window.findChild<QSlider *>(QStringLiteral("angularSlider"));
+        QVERIFY(linSlider != nullptr && angSlider != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(linSlider->isEnabled(), 3000);
+
+        // Set non-zero drive state, drain any initial keepalive bytes, then STOP.
+        {
+            const QSignalBlocker b1(linSlider);
+            const QSignalBlocker b2(angSlider);
+            linSlider->setValue(50);
+            angSlider->setValue(180);
+        }
+        // Drain pending bytes before stopCar()
+        for (int i = 0; i < 5; ++i) {
+            QCoreApplication::processEvents();
+            char drain[256];
+            while (::read(master, drain, sizeof(drain)) > 0) {}
+        }
+
+        window.stopCar();
+        // Disconnect right after stopCar() to test flush-before-close too.
+        connectBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!linSlider->isEnabled(), 3000);
+
+        QByteArray wire;
+        for (int i = 0; i < 40; ++i) {
+            pollfd pfd{master, POLLIN, 0};
+            if (::poll(&pfd, 1, 10) > 0 && (pfd.revents & POLLIN)) {
+                char buf[256] = {};
+                const ssize_t n = ::read(master, buf, sizeof(buf));
+                if (n > 0)
+                    wire.append(buf, int(n));
+            }
+        }
+        QVERIFY(wire.contains("$VEL,0.000,0.000,"));
+        // Must NEVER have emitted an intermediate zero-linear, non-zero-angular frame.
+        QVERIFY(!wire.contains("$VEL,0.000,1.800,"));
+        ::close(master);
+    }
 #endif
+
+    void portBoxEditableAndCustomPathFallback()
+    {
+        MainWindow window;
+        auto *portBox = window.findChild<QComboBox *>(QStringLiteral("portBox"));
+        QVERIFY(portBox != nullptr);
+        QVERIFY(portBox->isEditable());
+
+        // Enumerated item selected: prefers currentData() over display label.
+        portBox->clear();
+        portBox->addItem(QStringLiteral("ttyUSB0 (USB Serial)"), QStringLiteral("ttyUSB0"));
+        portBox->setCurrentIndex(0);
+        QCOMPARE(window.selectedPortName(), QStringLiteral("ttyUSB0"));
+
+        // Custom path typed while enumerated item exists: falls back to currentText().
+        portBox->setEditText(QStringLiteral(" /tmp/vcar1 "));
+        QCOMPARE(window.selectedPortName(), QStringLiteral("/tmp/vcar1"));
+
+        // Custom path typed when no ports exist.
+        portBox->clear();
+        portBox->setEditText(QStringLiteral("/tmp/vcar1"));
+        QCOMPARE(window.selectedPortName(), QStringLiteral("/tmp/vcar1"));
+
+        // Empty text returns empty string.
+        portBox->setEditText(QStringLiteral("   "));
+        QVERIFY(window.selectedPortName().isEmpty());
+    }
+
+    void stopCarUsesSignalBlockerWithoutIntermediateSteering()
+    {
+        MainWindow window;
+        auto *linSlider = window.findChild<QSlider *>(QStringLiteral("linearSlider"));
+        auto *angSlider = window.findChild<QSlider *>(QStringLiteral("angularSlider"));
+        QVERIFY(linSlider != nullptr && angSlider != nullptr);
+
+        linSlider->setValue(60);
+        angSlider->setValue(200);
+
+        QSignalSpy linSpy(linSlider, &QSlider::valueChanged);
+        QSignalSpy angSpy(angSlider, &QSlider::valueChanged);
+        window.stopCar();
+
+        QCOMPARE(linSlider->value(), 0);
+        QCOMPARE(angSlider->value(), 0);
+        // QSignalBlocker suppresses valueChanged so linear=0 never fires
+        // sendVelFromSliders() while angular is still non-zero.
+        QCOMPARE(linSpy.count(), 0);
+        QCOMPARE(angSpy.count(), 0);
+    }
+
+    void sceneMapViewLabelsWithinBoundsAndNoOverlap()
+    {
+        SceneMapView view;
+        QGraphicsScene *scene = view.scene();
+        QVERIFY(scene != nullptr);
+        const QRectF bounds = scene->sceneRect();
+
+        QGraphicsSimpleTextItem *distLabel = nullptr;
+        QGraphicsSimpleTextItem *irLabel = nullptr;
+        QGraphicsRectItem *obstacleBar = nullptr;
+        for (QGraphicsItem *item : scene->items()) {
+            if (auto *txt = dynamic_cast<QGraphicsSimpleTextItem *>(item)) {
+                if (txt->text() == QStringLiteral("no data"))
+                    distLabel = txt;
+                else if (txt->text() == QStringLiteral("IR line sensors"))
+                    irLabel = txt;
+            } else if (auto *rect = dynamic_cast<QGraphicsRectItem *>(item)) {
+                if (!rect->isVisible())
+                    obstacleBar = rect;
+            }
+        }
+        QVERIFY(distLabel != nullptr);
+        QVERIFY(irLabel != nullptr);
+        QVERIFY(obstacleBar != nullptr);
+        QVERIFY(bounds.contains(irLabel->sceneBoundingRect()));
+
+        for (double dist : {2.0, 1.5, 0.40, 0.18, 0.0, -1.0}) {
+            view.setTelemetry(dist, 0b0110);
+            const QRectF distRect = distLabel->sceneBoundingRect();
+            QVERIFY2(bounds.contains(distRect),
+                     qPrintable(QStringLiteral("distanceLabel out of bounds at %1 m").arg(dist)));
+            QVERIFY(bounds.contains(irLabel->sceneBoundingRect()));
+            if (obstacleBar->isVisible()) {
+                const QRectF barRect = obstacleBar->sceneBoundingRect();
+                QVERIFY(bounds.contains(barRect));
+                QVERIFY2(!distRect.intersects(barRect),
+                         qPrintable(QStringLiteral("distanceLabel overlaps obstacleBar at %1 m").arg(dist)));
+            }
+        }
+    }
 
     void velResendTimerExistsAndIsStoppedWhileDisconnected()
     {
