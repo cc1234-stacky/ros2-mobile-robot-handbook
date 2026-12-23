@@ -41,13 +41,20 @@ class CvPipelineParams:
     min_lane_coverage: float = 0.03
     max_lane_coverage: float = 0.45
     min_contour_area_ratio: float = 0.01   # of ROI area
-    max_contour_aspect: float = 6.0        # minAreaRect long/short side
+    # Lane contours are elongated: reject near-square blobs (shadow patch /
+    # floor marking, long/short ~1) below min_contour_aspect and 1px-wide
+    # scratches above max_contour_aspect. A centred synthetic lane measures
+    # ~5.0, a thin 20px lane ~10.6, adaptive-threshold lane edge strips
+    # ~14.7, a square shadow block 1.0.
+    min_contour_aspect: float = 1.8        # minAreaRect long/short side
+    max_contour_aspect: float = 20.0       # minAreaRect long/short side
     canny_low: int = 50
     canny_high: int = 150                  # 3:1 hysteresis ratio
     red_min_area_ratio: float = 0.005
     red_max_aspect: float = 3.0
     template_threshold: float = 0.80       # TM_CCOEFF_NORMED peak
     template_scales: tuple = (0.8, 1.0, 1.2)
+    template_min_std: float = 5.0          # gray-level std; below = degenerate
 
 
 @dataclass
@@ -108,11 +115,18 @@ def threshold_dark(gray: np.ndarray, params: CvPipelineParams) -> np.ndarray:
     return mask
 
 
-def _filter_lane_contours(mask: np.ndarray, params: CvPipelineParams) -> list:
+def _filter_lane_contours(mask: np.ndarray, params: CvPipelineParams,
+                          roi_area: float = 0.0) -> list:
     """Contours that could plausibly be the lane: enough area, not a
-    near-square blob (shadow patch / floor marking) — the lane is long."""
+    near-square blob (shadow patch / floor marking) — the lane is long.
+
+    roi_area is the trapezoid ROI's pixel count (min_contour_area_ratio is
+    a fraction of the ROI, not of the whole frame; using the frame area
+    rejected a lane clipped by the trapezoid edge at extreme offsets).
+    """
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    roi_area = float(mask.size)
+    if roi_area <= 0:
+        roi_area = float(mask.size)
     kept = []
     for cnt in contours:
         area = cv2.contourArea(cnt)
@@ -120,10 +134,15 @@ def _filter_lane_contours(mask: np.ndarray, params: CvPipelineParams) -> list:
             continue
         (_, _), (w, h), _ = cv2.minAreaRect(cnt)
         short, long_ = min(w, h), max(w, h)
-        if short < 1.0 or long_ / short > params.max_contour_aspect * 4:
-            # A real lane segment is elongated but not a 1px scratch.
-            if long_ / max(short, 1.0) < 1.2:
-                continue
+        if short < 1.0:
+            continue
+        aspect = long_ / short
+        # Two-sided band: a near-square shadow block (aspect ~1) must not
+        # win contours[0] over the lane and drag the offset to +-1, and an
+        # over-elongated scratch is not a lane either. (The previous nested
+        # condition only rejected aspect < 1.2 when aspect > 24, i.e. never.)
+        if aspect < params.min_contour_aspect or aspect > params.max_contour_aspect:
+            continue
         kept.append(cnt)
     kept.sort(key=cv2.contourArea, reverse=True)
     return kept
@@ -179,6 +198,12 @@ def detect_template(bgr_roi: np.ndarray, template_bgr: np.ndarray,
     """
     gray = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2GRAY)
     tpl_gray = cv2.cvtColor(template_bgr, cv2.COLOR_BGR2GRAY)
+    # TM_CCOEFF_NORMED divides by the template's std-dev; a zero/near-zero
+    # variance template (e.g. a solid-red sign crop) degenerates to a
+    # perfect 1.0 score on any flat region. Reject it outright instead of
+    # reporting a full-frame false positive.
+    if float(tpl_gray.std()) < params.template_min_std:
+        return None, -1.0
     best_box, best_score = None, -1.0
     for scale in params.template_scales:
         tw = int(tpl_gray.shape[1] * scale)
@@ -247,13 +272,19 @@ def process_bgr_frame(
         return CvPipelineResult(0.0, 0.15, box is not None, target_box,
                                 target_source, coverage, stages)
 
-    contours = _filter_lane_contours(dark, p)
-    centre_x = None
-    if contours:
-        centre_x = _fit_centreline_x(contours[0], h - 1)
+    contours = _filter_lane_contours(dark, p, roi_pixels)
+    if not contours:
+        # Dark pixels exist but none is lane-shaped (e.g. only a square
+        # shadow patch): do not report its centroid as the lane. Low
+        # confidence -> caller falls back to the IR line sensors.
+        return CvPipelineResult(0.0, 0.15, box is not None, target_box,
+                                target_source, coverage, stages)
+    centre_x = _fit_centreline_x(contours[0], h - 1)
     if centre_x is None:
-        # Fall back to the dark-pixel centroid (the original method).
-        m = cv2.moments(dark)
+        # Fall back to the kept contour's centroid (the original method,
+        # but restricted to the lane contour: a whole-mask centroid would
+        # re-include the shadow blobs the filter just rejected).
+        m = cv2.moments(contours[0])
         if m["m00"] <= 0:
             return CvPipelineResult(0.0, 0.15, box is not None, target_box,
                                     target_source, coverage, stages)

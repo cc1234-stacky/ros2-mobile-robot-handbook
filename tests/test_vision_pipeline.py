@@ -10,6 +10,8 @@ self-captured frames in tests/data/vision/.
 """
 
 import os
+import shutil
+import subprocess
 import sys
 
 import cv2
@@ -20,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from vision_cv_pipeline import (  # noqa: E402
     CvPipelineParams,
+    _filter_lane_contours,
     detect_template,
     process_bgr_frame,
     trapezoid_roi_mask,
@@ -108,6 +111,49 @@ def test_dark_blob_outside_roi_ignored():
     assert abs(r.lane_offset) < 0.08
 
 
+def test_square_shadow_inside_roi_does_not_pull_offset():
+    # Regression (review P0#4): a 160x160 dark square fully inside the ROI
+    # is larger than the lane contour; the old aspect filter kept it and
+    # contours[0] dragged the offset to -0.998 at confidence 0.75.
+    frame = make_frame(lane=(300, 340), shadow=(90, 300, 250, 460))
+    r = process_bgr_frame(frame)
+    assert abs(r.lane_offset) < 0.08
+    assert r.confidence >= 0.60
+
+
+def test_square_shadow_right_of_lane_does_not_pull_offset():
+    frame = make_frame(lane=(300, 340), shadow=(390, 300, 550, 460))
+    r = process_bgr_frame(frame)
+    assert abs(r.lane_offset) < 0.08
+
+
+def test_two_square_shadows_multi_contour_lane_still_centred():
+    frame = make_frame(lane=(300, 340), shadow=(80, 340, 180, 440))
+    cv2.rectangle(frame, (460, 340), (560, 440), (70, 70, 70), -1)
+    r = process_bgr_frame(frame)
+    assert abs(r.lane_offset) < 0.08
+    assert r.confidence >= 0.60
+
+
+def test_only_square_shadow_is_low_confidence():
+    # No lane-shaped contour at all: report low confidence (IR fallback)
+    # instead of the shadow's centroid as a lane offset.
+    frame = make_frame(lane=None, shadow=(90, 300, 250, 460))
+    r = process_bgr_frame(frame)
+    assert r.confidence < 0.60
+    assert r.lane_offset == 0.0
+
+
+def test_filter_lane_contours_rejects_square_keeps_lane():
+    mask = np.zeros((H, W), np.uint8)
+    cv2.rectangle(mask, (90, 300), (250, 460), 255, -1)    # square shadow
+    cv2.rectangle(mask, (300, 288), (340, 479), 255, -1)   # elongated lane
+    kept = _filter_lane_contours(mask, CvPipelineParams())
+    assert len(kept) == 1
+    x, _y, w, _h = cv2.boundingRect(kept[0])
+    assert x >= 300 and w <= 45
+
+
 def test_canny_stage_produced():
     r = process_bgr_frame(make_frame(lane=(300, 340)), keep_stages=True)
     assert set(r.stages) == {"gray", "dark_mask", "canny", "roi_mask", "red_mask"}
@@ -134,6 +180,66 @@ def test_template_absent_no_false_positive():
     box, score = detect_template(frame[int(H * 0.6):], template, CvPipelineParams())
     assert box is None
     assert score < CvPipelineParams().template_threshold
+
+
+def test_pure_colour_template_no_false_positive():
+    # Regression (review P1#5): TM_CCOEFF_NORMED with a zero-variance
+    # template degenerates to score 1.0 on any flat region.
+    template = np.full((40, 40, 3), (35, 35, 225), np.uint8)  # solid red
+    roi = np.full((int(H * 0.4), W, 3), 235, np.uint8)
+    box, score = detect_template(roi, template, CvPipelineParams())
+    assert box is None
+    assert score < CvPipelineParams().template_threshold
+
+
+def test_near_zero_variance_template_rejected():
+    template = np.full((40, 40, 3), (35, 35, 225), np.uint8)
+    template[0, 0] = (36, 36, 224)  # std far below template_min_std
+    roi = np.full((int(H * 0.4), W, 3), 235, np.uint8)
+    box, _score = detect_template(roi, template, CvPipelineParams())
+    assert box is None
+    # ...and through the full pipeline it must not invent a target.
+    r = process_bgr_frame(make_frame(lane=(300, 340)), template_bgr=template)
+    assert not r.target_detected
+
+
+def test_entrypoint_loads_sibling_pipeline_in_colcon_layout(tmp_path):
+    # Regression (review P0#1): under `ros2 run`, entrypoints loads
+    # share/smartcar_bringup/src/vision_lane_detector.py by file path; its
+    # `from vision_cv_pipeline import ...` only works if that src/ dir is
+    # put on sys.path. Simulate the installed layout (no ROS runtime: a
+    # stub ament_index_python stands in for get_package_share_directory)
+    # in a subprocess so this test file's own sys.path cannot mask it.
+    repo = os.path.join(os.path.dirname(__file__), "..")
+    site = tmp_path / "site-packages"
+    pkg = site / "smartcar_bringup"
+    pkg.mkdir(parents=True)
+    shutil.copy(os.path.join(repo, "smartcar_bringup", "entrypoints.py"), pkg)
+    (pkg / "__init__.py").write_text("")
+    share_src = tmp_path / "share" / "smartcar_bringup" / "src"
+    share_src.mkdir(parents=True)
+    for name in ("vision_lane_detector.py", "vision_cv_pipeline.py"):
+        shutil.copy(os.path.join(repo, "src", name), share_src)
+    ament = site / "ament_index_python"
+    ament.mkdir()
+    (ament / "__init__.py").write_text("")
+    (ament / "packages.py").write_text(
+        "import os\n"
+        "def get_package_share_directory(name):\n"
+        "    return os.environ['FAKE_SHARE_DIR']\n"
+    )
+    code = (
+        "from smartcar_bringup.entrypoints import _load_src_module\n"
+        "_load_src_module('vision_lane_detector', 'vision_lane_detector.py')\n"
+        "from vision_cv_pipeline import process_bgr_frame\n"
+        "print('entrypoint import ok')\n"
+    )
+    env = dict(os.environ, PYTHONPATH=str(site),
+               FAKE_SHARE_DIR=str(tmp_path / "share" / "smartcar_bringup"))
+    proc = subprocess.run([sys.executable, "-c", code], cwd=str(tmp_path),
+                          env=env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert "entrypoint import ok" in proc.stdout
 
 
 def test_empty_frame_safe():
