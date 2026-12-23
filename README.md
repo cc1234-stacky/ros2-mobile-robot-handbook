@@ -135,7 +135,7 @@ flowchart LR
 
 ### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
 
-仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉（4 场景）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
+仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉零依赖自检（4 场景，旧版 `VisionLaneProcessor`；live 节点的 OpenCV 流水线 `vision_cv_pipeline.py` 由 CI `vision-tests` job 的合成帧 pytest 单独覆盖，不在此零依赖套件内）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
 
 ```bash
 git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
@@ -253,13 +253,19 @@ ros2-mobile-robot-handbook/
 │       └── sensor_serial_bridge.ino              # 自主编写下位机 C 固件（TB6612FNG + 双向协议 + 看门狗）
 ├── launch/
 │   └── smartcar_full_stack.launch.py             # ROS 2 Humble 三节点一键启动 Launch 文件
+├── host_qt/
+│   └── smartcar_gcs/                             # Qt 6 上位机（独立于 colcon 包，直连 MCU 串口协议，见其 README）
 ├── src/
 │   ├── serial_bridge_node.py                     # UART $SENS/$VEL 双向校验桥接节点（含自检）
-│   ├── vision_lane_detector.py                   # OpenCV 单目巡线与红标识别节点（含自检）
+│   ├── vision_lane_detector.py                   # OpenCV 单目巡线与红标识别节点（含零依赖自检）
+│   ├── vision_cv_pipeline.py                     # live 节点实际使用的 OpenCV 流水线（梯形 ROI/轮廓/fitLine/HSV 红标）
 │   ├── vision_3d_mapper_node.py                  # 单目视觉三维空间重建与点云/体素建图节点（含自检）
 │   └── pid_track_avoid_node.py                   # 多模态融合 PID 循迹避障节点（含自检）
+├── tools/
+│   └── vision_eval.py                            # 视觉流水线评测 harness（合成/真实帧，口径见 tests/data/vision/README.md）
 ├── tests/
-│   └── run_all_verification.py                   # 一键全量回归测试与硬件/BOM 完整性审计脚本
+│   ├── run_all_verification.py                   # 一键全量回归测试与硬件/BOM 完整性审计脚本
+│   └── test_vision_pipeline.py                   # OpenCV 流水线合成帧 pytest（CI vision-tests job）
 └── docs/
     ├── 01-hardware-wiring-and-calibration.md     # 自研双面 PCB 载板设计、接线与标定 SOP
     ├── 02-serial-protocol-and-firmware.md        # 自主下位机固件与双向串口校验协议参考

@@ -30,6 +30,7 @@ host cannot silently drift apart.
 
 ```bash
 # Ubuntu: sudo apt install qt6-base-dev libqt6serialport6-dev cmake g++
+cd host_qt/smartcar_gcs   # from the repository root; there is no CMakeLists.txt at the root
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
@@ -62,14 +63,21 @@ Or record a CSV once (Record CSV button) and replay it any time
 - **Fail-safe**: NaN/Inf drive commands encode as zero velocity, exactly
   like the Python bridge; the firmware's 500 ms watchdog and latched
   e-stop still apply — this host only sends `$VEL` teleop, it does not
-  tune PID and cannot override the e-stop.
+  tune PID and cannot override the e-stop. While connected, the current
+  slider command is resent at 20 Hz so the watchdog does not brake the
+  car half a second after the slider is released; STOP zeroes the
+  sliders (the resend then holds 0,0), disconnect sends an explicit 0,0
+  before closing, and nothing is transmitted while disconnected.
 - **Rendering**: the plot redraws per sample but only walks a 15 s ring
   buffer; invalid samples break the polyline. Threshold lines at 0.40 m /
   0.18 m mirror the firmware buzzer bands.
 
 ## Status
 
-Protocol layer and UI build and pass QTest in CI (`qt-host` job).
-Verified so far without the physical car: protocol vectors, fake-MCU
-frame generation, CSV record/replay path. On-car validation (real
-USB-serial link, demo GIF) is still TODO — nothing here claims otherwise.
+Protocol layer and UI build and pass QTest in CI (`qt-host` job:
+`tst_protocol` protocol vectors, `tst_host` serial-worker failure paths
+and `$VEL` resend-timer wiring). The fake-MCU script and the CSV
+record/replay path have only been exercised manually so far — there is
+no automated test for them in CI yet, so they are not claimed as
+verified. On-car validation (real USB-serial link, demo GIF) is still
+TODO — nothing here claims otherwise.
