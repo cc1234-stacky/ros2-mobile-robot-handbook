@@ -189,6 +189,7 @@ jobs:
   qt-host:
     name: Qt6 Ground Station Build + QTest
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install Qt6 Widgets/SerialPort/Test
@@ -200,12 +201,13 @@ jobs:
         run: |
           cmake -S host_qt/smartcar_gcs -B build-qt -DCMAKE_BUILD_TYPE=Release
           cmake --build build-qt -j
-      - name: Run protocol QTest (offscreen)
+      - name: Run Qt host QTests (offscreen)
         run: QT_QPA_PLATFORM=offscreen ctest --test-dir build-qt --output-on-failure
 
   vision-tests:
     name: OpenCV Pipeline Pytest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
