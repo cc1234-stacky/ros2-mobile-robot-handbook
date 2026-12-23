@@ -181,7 +181,6 @@ def run_ros2_vision_node() -> None:
     """Start live ROS 2 + OpenCV monocular camera perception node."""
     try:
         import cv2
-        import numpy as np
         import rclpy
         from rclpy.node import Node
         from geometry_msgs.msg import Vector3
@@ -235,35 +234,27 @@ def run_ros2_vision_node() -> None:
                     )
                 return
             self._read_fail_count = 0
-            h, w = bgr.shape[:2]
-            roi = bgr[int(h * self.roi_top_ratio) :, :]
-            gray = cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-            _, dark_mask = cv2.threshold(gray, self.dark_thresh, 255, cv2.THRESH_BINARY_INV)
-            kernel = np.ones((5, 5), np.uint8)
-            dark_mask = cv2.morphologyEx(dark_mask, cv2.MORPH_OPEN, kernel)
+            # All image processing lives in vision_cv_pipeline (trapezoid
+            # ROI -> threshold -> contours/fitLine, HSV red marker); this
+            # node only owns the camera and the topics.
+            from vision_cv_pipeline import CvPipelineParams, process_bgr_frame
 
-            coverage = float(np.count_nonzero(dark_mask)) / float(dark_mask.size)
-            offset_val, conf_val = 0.0, 0.15
-            if 0.03 <= coverage <= 0.45:
-                m = cv2.moments(dark_mask)
-                if m["m00"] > 0:
-                    cx = m["m10"] / m["m00"]
-                    offset_val = max(-1.0, min(1.0, (cx - w / 2.0) / (w / 2.0)))
-                    conf_val = 0.95 if 0.08 <= coverage <= 0.30 else 0.75
-
-            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-            red1 = cv2.inRange(hsv, np.array([0, 110, 90]), np.array([10, 255, 255]))
-            red2 = cv2.inRange(hsv, np.array([170, 110, 90]), np.array([180, 255, 255]))
-            red_ratio = float(np.count_nonzero(cv2.bitwise_or(red1, red2))) / float(dark_mask.size)
+            result = process_bgr_frame(
+                bgr,
+                CvPipelineParams(
+                    roi_top_ratio=self.roi_top_ratio,
+                    dark_luma_threshold=self.dark_thresh,
+                ),
+            )
 
             vec = Vector3()
-            vec.x = float(offset_val)
-            vec.y = float(conf_val)
+            vec.x = float(result.lane_offset)
+            vec.y = float(result.confidence)
             vec.z = 0.0
             self.offset_pub.publish(vec)
 
             flag = Bool()
-            flag.data = bool(red_ratio >= 0.05)
+            flag.data = bool(result.target_detected)
             self.target_pub.publish(flag)
 
         def destroy_node(self) -> None:
