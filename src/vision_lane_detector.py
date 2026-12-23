@@ -235,7 +235,7 @@ def run_ros2_vision_node() -> None:
                 return
             self._read_fail_count = 0
             # All image processing lives in vision_cv_pipeline (trapezoid
-            # ROI -> threshold -> contours/fitLine, HSV red marker); this
+            # ROI -> threshold -> contours/row-centre fit, HSV red marker); this
             # node only owns the camera and the topics.
             from vision_cv_pipeline import CvPipelineParams, process_bgr_frame
 

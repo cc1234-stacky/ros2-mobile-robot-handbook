@@ -13,7 +13,7 @@ flowchart LR
     ROI --> HSV["HSV 红色双区间掩码\n+ 轮廓面积/长宽比过滤"]
     GRAY --> BIN["反相二值化 (固定/Otsu/自适应)\n+ 形态学开运算"]
     BIN --> CNT["轮廓过滤 (面积 + 长宽比带)\n剔除近方形阴影块"]
-    CNT --> FIT["fitLine 中心线拟合\n(失败时回退保留轮廓质心)"]
+    CNT --> FIT["按行中心线拟合\n(失败时回退保留轮廓质心)"]
     FIT -->|/vision/lane_offset\n(offset, confidence)| FUSE["多模态融合控制节点\npid_track_avoid_node"]
     HSV -->|/vision/target_flag\n(Bool)| FUSE
     IR["自研载板四路红外阵列\n/ir/line_mask"] --> FUSE

@@ -95,7 +95,7 @@ cd ros2-mobile-robot-handbook
 python3 tests/run_all_verification.py
 ```
 
-Verifies all **28/28 unit scenarios** (control, 2D vision, UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
+Verifies all **28/28 unit scenarios** (control, 2D vision zero-dependency self-test of the legacy `VisionLaneProcessor` — the live node's OpenCV pipeline `vision_cv_pipeline.py` is covered separately by synthetic-frame pytest in the CI `vision-tests` job, not by this stdlib suite — UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
 
 ### Step 2: Build with `colcon` or Launch Full ROS 2 Stack on Ubuntu 22.04
 

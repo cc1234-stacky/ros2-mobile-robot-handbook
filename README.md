@@ -258,7 +258,7 @@ ros2-mobile-robot-handbook/
 ├── src/
 │   ├── serial_bridge_node.py                     # UART $SENS/$VEL 双向校验桥接节点（含自检）
 │   ├── vision_lane_detector.py                   # OpenCV 单目巡线与红标识别节点（含零依赖自检）
-│   ├── vision_cv_pipeline.py                     # live 节点实际使用的 OpenCV 流水线（梯形 ROI/轮廓/fitLine/HSV 红标）
+│   ├── vision_cv_pipeline.py                     # live 节点实际使用的 OpenCV 流水线（梯形 ROI/轮廓/按行中心线/HSV 红标）
 │   ├── vision_3d_mapper_node.py                  # 单目视觉三维空间重建与点云/体素建图节点（含自检）
 │   └── pid_track_avoid_node.py                   # 多模态融合 PID 循迹避障节点（含自检）
 ├── tools/

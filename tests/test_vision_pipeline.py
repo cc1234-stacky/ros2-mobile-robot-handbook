@@ -154,6 +154,63 @@ def test_filter_lane_contours_rejects_square_keeps_lane():
     assert x >= 300 and w <= 45
 
 
+def test_perspective_trapezoid_lane_not_rejected():
+    # Regression (review P1-1): near-wide/far-narrow trapezoid lane,
+    # aspect ~1.77 (bottom 110px) and ~1.04 (bottom 200px); the old
+    # 1.8 lower bound rejected both as "no lane" (confidence 0.15).
+    for bottom_half in (55, 100):
+        frame = make_frame(lane=None)
+        cv2.fillPoly(frame, [np.array([[310, 288], [330, 288],
+                                       [320 + bottom_half, H - 1],
+                                       [320 - bottom_half, H - 1]])],
+                     (25, 25, 25))
+        r = process_bgr_frame(frame)
+        assert r.confidence >= 0.60
+        assert abs(r.lane_offset) < 0.08
+
+
+def test_l_bend_lane_not_rejected():
+    # Regression (review P1-1): 90-degree bend, aspect in the old
+    # rejection band; must stay a lane with a sane (near-neutral to
+    # rightward) offset, not low-confidence IR fallback.
+    frame = make_frame(lane=None)
+    cv2.rectangle(frame, (305, 288), (335, H - 1), (25, 25, 25), -1)
+    cv2.rectangle(frame, (305, 288), (500, 318), (25, 25, 25), -1)
+    r = process_bgr_frame(frame)
+    assert r.confidence >= 0.60
+    assert -0.15 < r.lane_offset < 0.4
+
+
+def test_short_wide_dash_segment_not_rejected():
+    # Regression (review P1-1): 80x100 dash segment, aspect ~1.29.
+    frame = make_frame(lane=None)
+    cv2.rectangle(frame, (280, 340), (360, 440), (25, 25, 25), -1)
+    r = process_bgr_frame(frame)
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset) < 0.08
+
+
+def test_thin_diagonal_lane_not_rejected():
+    # Regression (review P1-2): 12px diagonal, aspect ~29; the old
+    # upper bound of 20 rejected it. Bottom end x=460 -> offset ~0.44.
+    frame = make_frame(lane=None)
+    cv2.line(frame, (300, 288), (460, H - 1), (25, 25, 25), 12)
+    r = process_bgr_frame(frame)
+    assert r.confidence >= 0.60
+    assert 0.3 < r.lane_offset < 0.55
+
+
+@pytest.mark.parametrize("width", [80, 120, 160])
+def test_adaptive_wide_lane_no_strip_bias(width):
+    # Regression (review P1-3): adaptive thresholding turns a wide lane
+    # into two edge strips; fitting only one biased the offset by
+    # 0.105/0.167/0.230 for these widths. Merged row-centre fit: ~0.
+    frame = make_frame(lane=(320 - width // 2, 320 + width // 2))
+    r = process_bgr_frame(frame, CvPipelineParams(threshold_mode="adaptive"))
+    assert r.confidence >= 0.60
+    assert abs(r.lane_offset) < 0.05
+
+
 def test_canny_stage_produced():
     r = process_bgr_frame(make_frame(lane=(300, 340)), keep_stages=True)
     assert set(r.stages) == {"gray", "dark_mask", "canny", "roi_mask", "red_mask"}
