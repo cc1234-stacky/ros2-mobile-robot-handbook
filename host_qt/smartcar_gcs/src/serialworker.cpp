@@ -1,5 +1,6 @@
 #include "serialworker.h"
 
+#include <QElapsedTimer>
 #include <QMetaObject>
 #include <QSerialPort>
 
@@ -50,6 +51,24 @@ void SerialWorker::closePort()
     emit portClosed();
 }
 
+void SerialWorker::flushAndClosePort(int flushTimeoutMs)
+{
+    if (!port_)
+        return;
+    if (port_->isOpen() && flushTimeoutMs > 0) {
+        QElapsedTimer timer;
+        timer.start();
+        while (port_ && port_->isOpen() && port_->bytesToWrite() > 0) {
+            const int remaining = flushTimeoutMs - static_cast<int>(timer.elapsed());
+            if (remaining <= 0)
+                break;
+            if (!port_->waitForBytesWritten(remaining))
+                break;
+        }
+    }
+    closePort();
+}
+
 void SerialWorker::discardPort()
 {
     if (!port_)
@@ -95,14 +114,14 @@ void SerialWorker::onErrorOccurred()
         return;
     const QString message = port_->errorString();
     // ResourceError usually means the USB cable was pulled; a pty/peer
-    // disappearing surfaces as ReadError instead (found by the pty test,
-    // review P2-7). Either way the link is dead: close so the UI can
-    // offer a clean reconnect instead of a half-open port. Queue the
-    // close instead of running it inside the port's own signal emission,
-    // and tag it with the port generation so a stale queued close cannot
-    // tear down a port reopened in the meantime.
+    // disappearing surfaces as ReadError or WriteError instead. Either way
+    // the link is dead: close so the UI can offer a clean reconnect instead
+    // of a half-open port. Queue the close instead of running it inside the
+    // port's own signal emission, and tag it with the port generation so a
+    // stale queued close cannot tear down a port reopened in the meantime.
     if (port_->error() == QSerialPort::ResourceError
-        || port_->error() == QSerialPort::ReadError) {
+        || port_->error() == QSerialPort::ReadError
+        || port_->error() == QSerialPort::WriteError) {
         const int generation = portGeneration_;
         QMetaObject::invokeMethod(
             this,

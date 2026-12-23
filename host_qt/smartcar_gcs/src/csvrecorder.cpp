@@ -20,6 +20,11 @@ CsvRecorder::CsvRecorder(QObject *parent)
     });
 }
 
+CsvRecorder::~CsvRecorder()
+{
+    stopRecording();
+}
+
 bool CsvRecorder::startRecording(const QString &path)
 {
     stopRecording();
@@ -69,10 +74,13 @@ bool CsvRecorder::startReplay(const QString &path)
         const QStringList cols = ts.readLine().split(',');
         if (cols.size() != 3)
             continue;
+        bool okT = false, okDist = false, okMask = false;
         ReplayRow row;
-        row.tMs = cols[0].toLongLong();
-        row.frame.distanceM = cols[1].toDouble();
-        row.frame.irMask = cols[2].toInt();
+        row.tMs = cols[0].trimmed().toLongLong(&okT);
+        row.frame.distanceM = cols[1].trimmed().toDouble(&okDist);
+        row.frame.irMask = cols[2].trimmed().toInt(&okMask);
+        if (!okT || !okDist || !okMask)
+            continue;
         replayRows_.push_back(row);
     }
     if (replayRows_.isEmpty()) {

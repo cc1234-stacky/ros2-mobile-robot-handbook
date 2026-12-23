@@ -19,6 +19,7 @@ public:
 public slots:
     void openPort(const QString &portName, int baudRate);
     void closePort();
+    void flushAndClosePort(int flushTimeoutMs = 150);
     void sendVel(double linearXMps, double angularZRadps);
 
 signals:

@@ -18,12 +18,20 @@ class TelemetryPlot;
 // QMainWindow shell: connection toolbar on top, QGraphicsView scene in the
 // centre, QPainter telemetry plot in a dock, status bar with frame rate and
 // rejected-frame count. All serial I/O happens in SerialWorker's thread;
-// this window only renders, coalesced by a 30 Hz refresh timer.
+// this window only renders incoming telemetry frames.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
+
+    // Resolves the port to open: prefers currentData() when an enumerated
+    // dropdown item is selected, falling back to trimmed currentText() for
+    // custom device paths (e.g. socat /tmp/vcar1).
+    QString selectedPortName() const;
+
+public slots:
+    void stopCar();
 
 private slots:
     void refreshPorts();
@@ -31,13 +39,13 @@ private slots:
     void onTelemetry(const SensTelemetry &frame);
     void onFrameRejected();
     void sendVelFromSliders();
-    void stopCar();
     void toggleRecording(bool on);
     void startReplay();
     void refreshStatusBar();
 
 private:
     void setConnectedUi(bool connected);
+    void updateVelLabel(double lin, double ang);
 
     QThread workerThread_;
     SerialWorker *worker_ = nullptr;
@@ -45,8 +53,10 @@ private:
 
     QComboBox *portBox_ = nullptr;
     QComboBox *baudBox_ = nullptr;
+    QPushButton *refreshButton_ = nullptr;
     QPushButton *connectButton_ = nullptr;
     QPushButton *recordButton_ = nullptr;
+    QPushButton *stopButton_ = nullptr;
     QSlider *linearSlider_ = nullptr;
     QSlider *angularSlider_ = nullptr;
     QLabel *velLabel_ = nullptr;

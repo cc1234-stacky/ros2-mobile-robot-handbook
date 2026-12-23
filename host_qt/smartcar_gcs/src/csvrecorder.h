@@ -16,6 +16,7 @@ class CsvRecorder : public QObject {
     Q_OBJECT
 public:
     explicit CsvRecorder(QObject *parent = nullptr);
+    ~CsvRecorder() override;
 
     bool startRecording(const QString &path);
     void stopRecording();

@@ -5,10 +5,12 @@
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSerialPortInfo>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QStatusBar>
 #include <QTimer>
@@ -47,10 +49,16 @@ MainWindow::MainWindow(QWidget *parent)
         connected_ = false;
         if (velTimer_)
             velTimer_->stop();
-        // Zero the sliders so a reconnect cannot resurrect a stale speed
-        // command. connected_ is already false, so this sends nothing.
-        linearSlider_->setValue(0);
-        angularSlider_->setValue(0);
+        // Zero the sliders with signals blocked so a reconnect cannot
+        // resurrect a stale speed command and no intermediate valueChanged
+        // fires while resetting.
+        {
+            const QSignalBlocker blockLin(linearSlider_);
+            const QSignalBlocker blockAng(angularSlider_);
+            linearSlider_->setValue(0);
+            angularSlider_->setValue(0);
+        }
+        updateVelLabel(0.0, 0.0);
         setConnectedUi(false);
     });
     connect(worker_, &SerialWorker::portError, this, [this](const QString &message) {
@@ -70,26 +78,32 @@ MainWindow::MainWindow(QWidget *parent)
     // --- toolbar: port / baud / connect / record / replay --------------
     auto *toolbar = addToolBar(tr("Connection"));
     portBox_ = new QComboBox;
-    portBox_->setMinimumWidth(160);
+    portBox_->setObjectName(QStringLiteral("portBox"));
+    portBox_->setEditable(true);
+    portBox_->setInsertPolicy(QComboBox::NoInsert);
+    portBox_->setMinimumWidth(200);
+    if (portBox_->lineEdit())
+        portBox_->lineEdit()->setPlaceholderText(tr("/dev/ttyUSB0 or /tmp/vcar1"));
     baudBox_ = new QComboBox;
     for (int baud : {9600, 57600, 115200, 230400})
         baudBox_->addItem(QString::number(baud), baud);
     baudBox_->setCurrentText("115200");
     connectButton_ = new QPushButton(tr("Connect"));
-    auto *refreshButton = new QPushButton(tr("Refresh ports"));
+    connectButton_->setObjectName(QStringLiteral("connectButton"));
+    refreshButton_ = new QPushButton(tr("Refresh ports"));
     recordButton_ = new QPushButton(tr("Record CSV"));
     recordButton_->setCheckable(true);
     auto *replayButton = new QPushButton(tr("Replay CSV"));
     toolbar->addWidget(new QLabel(tr(" Port: ")));
     toolbar->addWidget(portBox_);
-    toolbar->addWidget(refreshButton);
+    toolbar->addWidget(refreshButton_);
     toolbar->addWidget(new QLabel(tr(" Baud: ")));
     toolbar->addWidget(baudBox_);
     toolbar->addWidget(connectButton_);
     toolbar->addSeparator();
     toolbar->addWidget(recordButton_);
     toolbar->addWidget(replayButton);
-    connect(refreshButton, &QPushButton::clicked, this, &MainWindow::refreshPorts);
+    connect(refreshButton_, &QPushButton::clicked, this, &MainWindow::refreshPorts);
     connect(connectButton_, &QPushButton::clicked, this, &MainWindow::toggleConnection);
     connect(recordButton_, &QPushButton::toggled, this, &MainWindow::toggleRecording);
     connect(replayButton, &QPushButton::clicked, this, &MainWindow::startReplay);
@@ -100,21 +114,24 @@ MainWindow::MainWindow(QWidget *parent)
     auto *driveBox = new QWidget;
     auto *driveLayout = new QVBoxLayout(driveBox);
     linearSlider_ = new QSlider(Qt::Horizontal);
+    linearSlider_->setObjectName(QStringLiteral("linearSlider"));
     linearSlider_->setRange(-100, 100);   // cm/s -> m/s
     angularSlider_ = new QSlider(Qt::Horizontal);
+    angularSlider_->setObjectName(QStringLiteral("angularSlider"));
     angularSlider_->setRange(-300, 300);  // centi-rad/s
-    velLabel_ = new QLabel(tr("cmd_vel: 0.00 m/s, 0.00 rad/s"));
-    auto *stopButton = new QPushButton(tr("STOP"));
+    velLabel_ = new QLabel;
+    updateVelLabel(0.0, 0.0);
+    stopButton_ = new QPushButton(tr("STOP"));
     driveLayout->addWidget(new QLabel(tr("Linear (m/s)")));
     driveLayout->addWidget(linearSlider_);
     driveLayout->addWidget(new QLabel(tr("Angular (rad/s)")));
     driveLayout->addWidget(angularSlider_);
     driveLayout->addWidget(velLabel_);
-    driveLayout->addWidget(stopButton);
+    driveLayout->addWidget(stopButton_);
     driveLayout->addStretch();
     connect(linearSlider_, &QSlider::valueChanged, this, &MainWindow::sendVelFromSliders);
     connect(angularSlider_, &QSlider::valueChanged, this, &MainWindow::sendVelFromSliders);
-    connect(stopButton, &QPushButton::clicked, this, &MainWindow::stopCar);
+    connect(stopButton_, &QPushButton::clicked, this, &MainWindow::stopCar);
 
     auto *centre = new QWidget;
     auto *centreLayout = new QHBoxLayout(centre);
@@ -157,47 +174,71 @@ MainWindow::~MainWindow()
 {
     if (velTimer_)
         velTimer_->stop();
-    // Stop the car before the link goes away, then shut the worker thread
-    // down cleanly (quit + wait avoids "Destroyed while thread is running").
-    if (connected_)
+    // Stop the car and flush the $VEL,0,0 frame before the link goes away,
+    // then shut the worker thread down cleanly (quit + wait avoids
+    // "Destroyed while thread is running").
+    if (connected_) {
         QMetaObject::invokeMethod(worker_, "sendVel", Qt::BlockingQueuedConnection,
                                   Q_ARG(double, 0.0), Q_ARG(double, 0.0));
-    QMetaObject::invokeMethod(worker_, "closePort", Qt::BlockingQueuedConnection);
+        QMetaObject::invokeMethod(worker_, "flushAndClosePort",
+                                  Qt::BlockingQueuedConnection);
+    } else {
+        QMetaObject::invokeMethod(worker_, "closePort", Qt::BlockingQueuedConnection);
+    }
     workerThread_.quit();
     workerThread_.wait();
 }
 
+QString MainWindow::selectedPortName() const
+{
+    const int idx = portBox_->currentIndex();
+    if (idx >= 0 && portBox_->currentText() == portBox_->itemText(idx)) {
+        const QString data = portBox_->currentData().toString().trimmed();
+        if (!data.isEmpty())
+            return data;
+    }
+    return portBox_->currentText().trimmed();
+}
+
 void MainWindow::refreshPorts()
 {
-    const QString current = portBox_->currentData().toString();
+    const QString previous = selectedPortName();
     portBox_->clear();
     for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
-        portBox_->addItem(QStringLiteral("%1 (%2)").arg(info.portName(), info.description()),
-                          info.portName());
+        const QString label = info.description().isEmpty()
+            ? info.portName()
+            : QStringLiteral("%1 (%2)").arg(info.portName(), info.description());
+        portBox_->addItem(label, info.portName());
     }
-    const int idx = portBox_->findData(current);
-    if (idx >= 0)
+    const int idx = previous.isEmpty() ? -1 : portBox_->findData(previous);
+    if (idx >= 0) {
         portBox_->setCurrentIndex(idx);
-    if (portBox_->count() == 0)
-        portBox_->addItem(tr("(no serial ports)"), QString());
+    } else if (!previous.isEmpty()) {
+        // Preserve a custom path (e.g. /tmp/vcar1) typed before refresh.
+        portBox_->setCurrentIndex(-1);
+        portBox_->setEditText(previous);
+    } else if (portBox_->count() == 0) {
+        portBox_->setEditText(QString());
+    }
 }
 
 void MainWindow::toggleConnection()
 {
     if (connected_) {
-        // Stop resending first, then send one explicit 0,0 (stopCar) ahead
-        // of the queued close, so the car is stopped before the link drops
-        // rather than relying on the firmware watchdog.
+        // Stop resending first, send one explicit 0,0 (stopCar) and flush
+        // it with waitForBytesWritten before closing, so the car receives
+        // the stop frame instead of waiting on the firmware watchdog.
         velTimer_->stop();
         stopCar();
-        QMetaObject::invokeMethod(worker_, "closePort", Qt::QueuedConnection);
+        QMetaObject::invokeMethod(worker_, "flushAndClosePort", Qt::QueuedConnection);
         return;
     }
-    const QString portName = portBox_->currentData().toString();
+    const QString portName = selectedPortName();
     if (portName.isEmpty()) {
         QMessageBox::information(this, tr("Connect"),
-                                 tr("No serial port selected. Plug in the car "
-                                    "(or a virtual port pair) and refresh."));
+                                 tr("No serial port selected. Plug in the car, "
+                                    "refresh, or type a custom device path "
+                                    "(e.g. /tmp/vcar1)."));
         return;
     }
     QMetaObject::invokeMethod(worker_, "openPort", Qt::QueuedConnection,
@@ -209,9 +250,18 @@ void MainWindow::setConnectedUi(bool connected)
 {
     connectButton_->setText(connected ? tr("Disconnect") : tr("Connect"));
     portBox_->setEnabled(!connected);
+    refreshButton_->setEnabled(!connected);
     baudBox_->setEnabled(!connected);
     linearSlider_->setEnabled(connected);
     angularSlider_->setEnabled(connected);
+    stopButton_->setEnabled(connected);
+}
+
+void MainWindow::updateVelLabel(double lin, double ang)
+{
+    velLabel_->setText(tr("cmd_vel: %1 m/s, %2 rad/s")
+                           .arg(lin, 0, 'f', 2)
+                           .arg(ang, 0, 'f', 2));
 }
 
 void MainWindow::onTelemetry(const SensTelemetry &frame)
@@ -234,7 +284,7 @@ void MainWindow::sendVelFromSliders()
 {
     const double lin = linearSlider_->value() / 100.0;
     const double ang = angularSlider_->value() / 100.0;
-    velLabel_->setText(tr("cmd_vel: %1 m/s, %2 rad/s").arg(lin, 0, 'f', 2).arg(ang, 0, 'f', 2));
+    updateVelLabel(lin, ang);
     if (connected_)
         QMetaObject::invokeMethod(worker_, "sendVel", Qt::QueuedConnection,
                                   Q_ARG(double, lin), Q_ARG(double, ang));
@@ -242,8 +292,15 @@ void MainWindow::sendVelFromSliders()
 
 void MainWindow::stopCar()
 {
-    linearSlider_->setValue(0);
-    angularSlider_->setValue(0);
+    // Block slider valueChanged signals while zeroing both axes so setting
+    // linear=0 cannot emit an intermediate (0.0, old_angular) $VEL frame.
+    {
+        const QSignalBlocker blockLin(linearSlider_);
+        const QSignalBlocker blockAng(angularSlider_);
+        linearSlider_->setValue(0);
+        angularSlider_->setValue(0);
+    }
+    updateVelLabel(0.0, 0.0);
     if (connected_)
         QMetaObject::invokeMethod(worker_, "sendVel", Qt::QueuedConnection,
                                   Q_ARG(double, 0.0), Q_ARG(double, 0.0));
