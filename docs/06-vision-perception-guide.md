@@ -8,15 +8,18 @@
 
 ```mermaid
 flowchart LR
-    CAM["USB 单目摄像头\n(640x480 @ 30fps MJPG)"] --> ROI["底部 40% ROI 裁剪\n(聚焦前方赛道, 降噪提速)"]
+    CAM["USB 单目摄像头\n(640x480 @ 30fps MJPG)"] --> ROI["底部 40% 梯形 ROI\n(近宽远窄, 贴合地面透视)"]
     ROI --> GRAY["灰度化 + 高斯滤波\n(5x5 GaussianBlur)"]
-    ROI --> HSV["HSV 色彩空间转换\n(红标双区间掩码提取)"]
-    GRAY --> BIN["反相二值化 + 形态学开运算\n(剔除孤立反光噪点)"]
-    BIN --> MOM["质心解算 + 有效占比置信度评估"]
-    MOM -->|/vision/lane_offset\n(offset, confidence)| FUSE["多模态融合控制节点\npid_track_avoid_node"]
+    ROI --> HSV["HSV 红色双区间掩码\n+ 轮廓面积/长宽比过滤"]
+    GRAY --> BIN["反相二值化 (固定/Otsu/自适应)\n+ 形态学开运算"]
+    BIN --> CNT["轮廓过滤 (面积 + 长宽比带)\n剔除近方形阴影块"]
+    CNT --> FIT["按行中心线拟合\n(失败时回退保留轮廓质心)"]
+    FIT -->|/vision/lane_offset\n(offset, confidence)| FUSE["多模态融合控制节点\npid_track_avoid_node"]
     HSV -->|/vision/target_flag\n(Bool)| FUSE
     IR["自研载板四路红外阵列\n/ir/line_mask"] --> FUSE
 ```
+
+图像处理流水线实现于 [`src/vision_cv_pipeline.py`](../src/vision_cv_pipeline.py)（纯 OpenCV + NumPy、无 ROS 依赖），`vision_lane_detector` 节点只负责摄像头与话题发布。Canny 边缘在流水线中仅作诊断/stage 图输出，不参与车道决策。模板匹配（`detect_template`）是红标的备选回退路径，目前 live 节点未传入模板，尚未在真机上启用。
 
 ### 为什么采用「视觉前瞻 + 红外贴地兜底」？
 
@@ -43,14 +46,14 @@ flowchart LR
 ## 3. 核心算法与 ROS 2 话题规范
 
 - **节点名称**：`vision_lane_detector`
-- **源码路径**：[`src/vision_lane_detector.py`](../src/vision_lane_detector.py)
+- **源码路径**：[`src/vision_lane_detector.py`](../src/vision_lane_detector.py)（节点）+ [`src/vision_cv_pipeline.py`](../src/vision_cv_pipeline.py)（OpenCV 流水线）
 
 ### 3.1 发布话题（Published Topics）
 
 | 话题名称 | 消息类型 | 频率 | 字段说明 |
 | :--- | :--- | :---: | :--- |
 | `/vision/lane_offset` | `geometry_msgs/msg/Vector3` | `20 Hz` | `x`：归一化横向赛道偏差 `[-1.0, +1.0]`（左偏为负，右偏为正）<br>`y`：当前帧置信度 `[0.0, 1.0]`（基于有效黑线像素面积占比评估） |
-| `/vision/target_flag` | `std_msgs/msg/Bool` | `20 Hz` | ROI 内红色标靶像素占比 `≥ 5%` 时输出 `True`，触发控制节点安全停车 |
+| `/vision/target_flag` | `std_msgs/msg/Bool` | `20 Hz` | HSV 双区间红色轮廓面积 `≥ 0.5%` ROI 且包围盒长宽比 `≤ 3` 时输出 `True`，触发控制节点安全停车（旧版「红色像素占比 ≥ 5%」口径已废弃） |
 
 ### 3.2 视觉-红外置信度融合与自动回退策略
 
@@ -71,6 +74,8 @@ $$
 ## 4. 离线自检与真机验证步骤
 
 ### 步骤 1：运行视觉感知离线自检（无需摄像头与 OpenCV）
+
+注意口径：`--self-test` 测的是零依赖的旧版 `VisionLaneProcessor`（4 场景），不覆盖 live 节点实际使用的 OpenCV 流水线。`vision_cv_pipeline.py` 由合成帧 pytest 覆盖（`python -m pytest tests/test_vision_pipeline.py`，需 `opencv-python-headless`），合成数据只验证流水线行为，不代表真实摄像头精度；真实帧评测见 `tools/vision_eval.py` 与 `tests/data/vision/README.md`。
 
 ```bash
 python3 src/vision_lane_detector.py --self-test
