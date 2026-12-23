@@ -3,6 +3,7 @@
 #include <QComboBox>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -13,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -26,8 +28,56 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("SmartCar Ground Station"));
-    resize(900, 640);
+    resize(960, 680);
     qRegisterMetaType<SensTelemetry>("SensTelemetry");
+    setStyleSheet(QStringLiteral(
+        "QMainWindow { background-color: #f1f5f9; }"
+        "QToolBar { background-color: #ffffff; border-bottom: 1px solid #cbd5e1;"
+        "  spacing: 6px; padding: 6px 10px; }"
+        "QGroupBox { background-color: #ffffff; border: 1px solid #cbd5e1;"
+        "  border-radius: 8px; margin-top: 12px; padding: 14px 12px 12px 12px;"
+        "  font-weight: 600; color: #0f172a; }"
+        "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }"
+        "QGraphicsView#sceneView { background-color: #f8fafc; border: 1px solid #cbd5e1;"
+        "  border-radius: 8px; }"
+        "QComboBox { background-color: #ffffff; border: 1px solid #cbd5e1;"
+        "  border-radius: 6px; padding: 4px 8px; color: #0f172a; min-height: 24px; }"
+        "QComboBox:focus { border-color: #2563eb; }"
+        "QComboBox:disabled { background-color: #f1f5f9; color: #64748b; }"
+        "QPushButton { background-color: #ffffff; border: 1px solid #cbd5e1;"
+        "  border-radius: 6px; padding: 5px 12px; color: #1e293b; font-weight: 500; }"
+        "QPushButton:hover { background-color: #f8fafc; border-color: #94a3b8; }"
+        "QPushButton:pressed { background-color: #e2e8f0; }"
+        "QPushButton:disabled { background-color: #f1f5f9; color: #94a3b8; border-color: #e2e8f0; }"
+        "QPushButton#connectButton { background-color: #2563eb; border-color: #1d4ed8;"
+        "  color: #ffffff; font-weight: 600; }"
+        "QPushButton#connectButton:hover { background-color: #1d4ed8; }"
+        "QPushButton#connectButton[connected=\"true\"] { background-color: #475569;"
+        "  border-color: #334155; }"
+        "QPushButton#connectButton[connected=\"true\"]:hover { background-color: #334155; }"
+        "QPushButton#recordButton:checked { background-color: #fef2f2;"
+        "  border-color: #dc2626; color: #b91c1c; font-weight: 600; }"
+        "QPushButton#stopButton { background-color: #dc2626; border-color: #b91c1c;"
+        "  color: #ffffff; font-weight: 700; font-size: 13px; padding: 10px 14px; }"
+        "QPushButton#stopButton:hover { background-color: #b91c1c; }"
+        "QPushButton#stopButton:pressed { background-color: #991b1b; }"
+        "QPushButton#stopButton:disabled { background-color: #fca5a5;"
+        "  border-color: #f87171; color: #ffffff; }"
+        "QLabel#velReadout { background-color: #f8fafc; border: 1px solid #e2e8f0;"
+        "  border-radius: 6px; padding: 8px 10px; color: #0f172a;"
+        "  font-family: Consolas, \"Liberation Mono\", monospace; font-size: 12px; }"
+        "QLabel#fieldCaption { color: #475569; font-weight: 600; }"
+        "QSlider::groove:horizontal { height: 6px; background: #e2e8f0; border-radius: 3px; }"
+        "QSlider::handle:horizontal { background: #2563eb; border: 2px solid #ffffff;"
+        "  width: 16px; height: 16px; margin: -6px 0; border-radius: 9px; }"
+        "QSlider::handle:horizontal:disabled { background: #94a3b8; }"
+        "QDockWidget { color: #0f172a; font-weight: 600; }"
+        "QDockWidget::title { background: #ffffff; border-top: 1px solid #cbd5e1;"
+        "  border-bottom: 1px solid #e2e8f0; padding: 6px 10px; }"
+        "QStatusBar { background-color: #ffffff; border-top: 1px solid #cbd5e1; color: #334155; }"
+        "QLabel#statusReadout { color: #334155; padding: 2px 8px;"
+        "  font-family: Consolas, \"Liberation Mono\", monospace; font-size: 11px; }"
+    ));
 
     // --- worker thread -------------------------------------------------
     worker_ = new SerialWorker;
@@ -77,11 +127,12 @@ MainWindow::MainWindow(QWidget *parent)
 
     // --- toolbar: port / baud / connect / record / replay --------------
     auto *toolbar = addToolBar(tr("Connection"));
+    toolbar->setMovable(false);
     portBox_ = new QComboBox;
     portBox_->setObjectName(QStringLiteral("portBox"));
     portBox_->setEditable(true);
     portBox_->setInsertPolicy(QComboBox::NoInsert);
-    portBox_->setMinimumWidth(200);
+    portBox_->setMinimumWidth(210);
     if (portBox_->lineEdit())
         portBox_->lineEdit()->setPlaceholderText(tr("/dev/ttyUSB0 or /tmp/vcar1"));
     baudBox_ = new QComboBox;
@@ -92,6 +143,7 @@ MainWindow::MainWindow(QWidget *parent)
     connectButton_->setObjectName(QStringLiteral("connectButton"));
     refreshButton_ = new QPushButton(tr("Refresh ports"));
     recordButton_ = new QPushButton(tr("Record CSV"));
+    recordButton_->setObjectName(QStringLiteral("recordButton"));
     recordButton_->setCheckable(true);
     auto *replayButton = new QPushButton(tr("Replay CSV"));
     toolbar->addWidget(new QLabel(tr(" Port: ")));
@@ -111,8 +163,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     // --- centre: scene + drive controls --------------------------------
     sceneView_ = new SceneMapView;
-    auto *driveBox = new QWidget;
+    sceneView_->setObjectName(QStringLiteral("sceneView"));
+    auto *driveBox = new QGroupBox(tr("Teleop Drive ($VEL @ 20 Hz)"));
+    driveBox->setMinimumWidth(260);
     auto *driveLayout = new QVBoxLayout(driveBox);
+    driveLayout->setSpacing(10);
     linearSlider_ = new QSlider(Qt::Horizontal);
     linearSlider_->setObjectName(QStringLiteral("linearSlider"));
     linearSlider_->setRange(-100, 100);   // cm/s -> m/s
@@ -120,13 +175,22 @@ MainWindow::MainWindow(QWidget *parent)
     angularSlider_->setObjectName(QStringLiteral("angularSlider"));
     angularSlider_->setRange(-300, 300);  // centi-rad/s
     velLabel_ = new QLabel;
+    velLabel_->setObjectName(QStringLiteral("velReadout"));
+    velLabel_->setAlignment(Qt::AlignCenter);
     updateVelLabel(0.0, 0.0);
     stopButton_ = new QPushButton(tr("STOP"));
-    driveLayout->addWidget(new QLabel(tr("Linear (m/s)")));
+    stopButton_->setObjectName(QStringLiteral("stopButton"));
+    auto *linCaption = new QLabel(tr("Linear velocity (m/s)"));
+    linCaption->setObjectName(QStringLiteral("fieldCaption"));
+    auto *angCaption = new QLabel(tr("Angular velocity (rad/s)"));
+    angCaption->setObjectName(QStringLiteral("fieldCaption"));
+    driveLayout->addWidget(linCaption);
     driveLayout->addWidget(linearSlider_);
-    driveLayout->addWidget(new QLabel(tr("Angular (rad/s)")));
+    driveLayout->addWidget(angCaption);
     driveLayout->addWidget(angularSlider_);
+    driveLayout->addSpacing(4);
     driveLayout->addWidget(velLabel_);
+    driveLayout->addSpacing(6);
     driveLayout->addWidget(stopButton_);
     driveLayout->addStretch();
     connect(linearSlider_, &QSlider::valueChanged, this, &MainWindow::sendVelFromSliders);
@@ -135,6 +199,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *centre = new QWidget;
     auto *centreLayout = new QHBoxLayout(centre);
+    centreLayout->setContentsMargins(12, 12, 12, 8);
+    centreLayout->setSpacing(12);
     centreLayout->addWidget(sceneView_, 1);
     centreLayout->addWidget(driveBox);
     setCentralWidget(centre);
@@ -151,6 +217,7 @@ MainWindow::MainWindow(QWidget *parent)
     fileMenu->addAction(tr("Quit"), this, &QWidget::close);
 
     statusLabel_ = new QLabel(tr("disconnected"));
+    statusLabel_->setObjectName(QStringLiteral("statusReadout"));
     statusBar()->addPermanentWidget(statusLabel_);
     statusTimer_ = new QTimer(this);
     statusTimer_->setInterval(1000);
@@ -249,6 +316,9 @@ void MainWindow::toggleConnection()
 void MainWindow::setConnectedUi(bool connected)
 {
     connectButton_->setText(connected ? tr("Disconnect") : tr("Connect"));
+    connectButton_->setProperty("connected", connected);
+    connectButton_->style()->unpolish(connectButton_);
+    connectButton_->style()->polish(connectButton_);
     portBox_->setEnabled(!connected);
     refreshButton_->setEnabled(!connected);
     baudBox_->setEnabled(!connected);

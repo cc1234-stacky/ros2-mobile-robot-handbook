@@ -28,9 +28,11 @@ void TelemetryPlot::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const QRectF plot = rect().adjusted(36, 10, -10, -22);
-    p.fillRect(rect(), palette().base());
-    p.setPen(palette().mid().color());
+    p.fillRect(rect(), QColor(255, 255, 255));
+
+    const QRectF plot = rect().adjusted(44, 12, -52, -24);
+    p.fillRect(plot, QColor(248, 250, 252));
+    p.setPen(QColor(203, 213, 225));
     p.drawRect(plot);
 
     auto yFor = [&](double metres) {
@@ -38,38 +40,73 @@ void TelemetryPlot::paintEvent(QPaintEvent *)
         return plot.bottom() - (clamped / kMaxRangeM) * plot.height();
     };
 
-    // Firmware buzzer thresholds: 0.40 m chirp, 0.18 m emergency stop.
-    p.setPen(QPen(QColor(230, 160, 0), 1, Qt::DashLine));
-    p.drawLine(QPointF(plot.left(), yFor(0.40)), QPointF(plot.right(), yFor(0.40)));
-    p.setPen(QPen(QColor(210, 40, 40), 1, Qt::DashLine));
-    p.drawLine(QPointF(plot.left(), yFor(0.18)), QPointF(plot.right(), yFor(0.18)));
+    // Subtle horizontal gridlines
+    QFont labelFont = p.font();
+    labelFont.setPointSize(8);
+    p.setFont(labelFont);
+    for (double m : {0.5, 1.0, 1.5}) {
+        const double y = yFor(m);
+        p.setPen(QPen(QColor(226, 232, 240), 1, Qt::DotLine));
+        p.drawLine(QPointF(plot.left() + 1, y), QPointF(plot.right() - 1, y));
+    }
 
-    p.setPen(palette().text().color());
-    p.drawText(2, static_cast<int>(yFor(kMaxRangeM)) + 4, tr("2m"));
-    p.drawText(2, static_cast<int>(yFor(0.0)) + 4, tr("0"));
-    p.drawText(static_cast<int>(plot.left()), height() - 4,
-               tr("ultrasonic distance, last 15 s (gaps = invalid / no echo)"));
+    // Firmware buzzer thresholds: 0.40 m chirp, 0.18 m emergency stop.
+    const double yWarn = yFor(0.40);
+    const double yStop = yFor(0.18);
+    p.setPen(QPen(QColor(217, 119, 6), 1, Qt::DashLine));
+    p.drawLine(QPointF(plot.left(), yWarn), QPointF(plot.right(), yWarn));
+    p.drawText(QRectF(plot.right() + 4, yWarn - 7, 46, 14), Qt::AlignVCenter, tr("0.40m"));
+
+    p.setPen(QPen(QColor(220, 38, 38), 1, Qt::DashLine));
+    p.drawLine(QPointF(plot.left(), yStop), QPointF(plot.right(), yStop));
+    p.drawText(QRectF(plot.right() + 4, yStop - 7, 46, 14), Qt::AlignVCenter, tr("0.18m"));
+
+    p.setPen(QColor(71, 85, 105));
+    p.drawText(QRectF(4, yFor(kMaxRangeM) - 7, 36, 14), Qt::AlignRight | Qt::AlignVCenter, tr("2.0m"));
+    p.drawText(QRectF(4, yFor(1.0) - 7, 36, 14), Qt::AlignRight | Qt::AlignVCenter, tr("1.0m"));
+    p.drawText(QRectF(4, yFor(0.0) - 7, 36, 14), Qt::AlignRight | Qt::AlignVCenter, tr("0.0m"));
+    p.drawText(QRectF(plot.left(), height() - 19, plot.width(), 16),
+               Qt::AlignLeft | Qt::AlignVCenter,
+               tr("Ultrasonic distance, last 15 s (gaps = invalid / no echo)"));
 
     if (samples_.size() < 2)
         return;
     const double dx = plot.width() / (kMaxSamples - 1);
     const double x0 = plot.right() - dx * (static_cast<int>(samples_.size()) - 1);
-    QPainterPath path;
+    QPainterPath strokePath;
+    QPainterPath fillPath;
     bool penDown = false;
+    QPointF segStart;
+    QPointF prevPt;
+    auto closeFillSegment = [&] {
+        if (penDown) {
+            fillPath.lineTo(prevPt.x(), plot.bottom());
+            fillPath.lineTo(segStart.x(), plot.bottom());
+            fillPath.closeSubpath();
+        }
+    };
     for (int i = 0; i < static_cast<int>(samples_.size()); ++i) {
         const double d = samples_[i];
         if (d < 0.0) {  // invalid reading: break the line, never fake it
+            closeFillSegment();
             penDown = false;
             continue;
         }
         const QPointF pt(x0 + dx * i, yFor(d));
         if (!penDown) {
-            path.moveTo(pt);
+            strokePath.moveTo(pt);
+            fillPath.moveTo(pt);
+            segStart = pt;
             penDown = true;
         } else {
-            path.lineTo(pt);
+            strokePath.lineTo(pt);
+            fillPath.lineTo(pt);
         }
+        prevPt = pt;
     }
-    p.setPen(QPen(QColor(30, 120, 220), 2));
-    p.drawPath(path);
+    closeFillSegment();
+
+    p.fillPath(fillPath, QColor(37, 99, 235, 28));
+    p.setPen(QPen(QColor(37, 99, 235), 2));
+    p.drawPath(strokePath);
 }
