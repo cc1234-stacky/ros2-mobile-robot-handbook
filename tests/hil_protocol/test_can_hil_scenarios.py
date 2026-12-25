@@ -14,6 +14,7 @@ from tests.hil_protocol.can_codec import (
     FAULT_CAN_ALIVE,
     FAULT_ESTOP_LATCHED,
     FAULT_SENSOR_FAULT,
+    FAULT_SENSOR_STOP,
     FAULT_UNDERVOLTAGE,
     FAULT_WATCHDOG,
     FSM_CREEP,
@@ -197,7 +198,10 @@ def test_undervoltage_latch_and_invalid_sensor_degradation(virtual_can_rig) -> N
     )
     _drain_rx(tester)
     odom_creep = unpack_wheel_odom(bytes(_wait_for(tester, CAN_ID_WHEEL_ODOM).data))
+    sens_creep = unpack_sens_telemetry(bytes(_wait_for(tester, CAN_ID_SENS_TELEMETRY).data))
     assert ecu.fsm_state == FSM_CREEP
+    assert (sens_creep.fault_flags & FAULT_SENSOR_FAULT) != 0
+    assert (sens_creep.fault_flags & FAULT_SENSOR_STOP) == 0
     assert 0 <= odom_creep.left_mmps <= 80
     assert odom_creep.left_mmps == odom_creep.right_mmps
 
@@ -226,7 +230,11 @@ def test_undervoltage_latch_and_invalid_sensor_degradation(virtual_can_rig) -> N
     )
     _drain_rx(tester)
     odom_stop = unpack_wheel_odom(bytes(_wait_for(tester, CAN_ID_WHEEL_ODOM).data))
+    sens_stop = unpack_sens_telemetry(bytes(_wait_for(tester, CAN_ID_SENS_TELEMETRY).data))
     assert ecu.fsm_state == FSM_SENSOR_STOP
+    assert (sens_stop.fault_flags & (FAULT_SENSOR_FAULT | FAULT_SENSOR_STOP)) == (
+        FAULT_SENSOR_FAULT | FAULT_SENSOR_STOP
+    )
     assert odom_stop.left_mmps == 0 and odom_stop.right_mmps == 0
 
 
@@ -276,8 +284,8 @@ def test_estop_with_invalid_sensor_degrades_and_stops(virtual_can_rig) -> None:
     odom_stop = unpack_wheel_odom(bytes(_wait_for(tester, CAN_ID_WHEEL_ODOM).data))
     sens_stop = unpack_sens_telemetry(bytes(_wait_for(tester, CAN_ID_SENS_TELEMETRY).data))
     assert ecu.fsm_state == FSM_SENSOR_STOP
-    assert (sens_stop.fault_flags & (FAULT_ESTOP_LATCHED | FAULT_SENSOR_FAULT)) == (
-        FAULT_ESTOP_LATCHED | FAULT_SENSOR_FAULT
+    assert (sens_stop.fault_flags & (FAULT_ESTOP_LATCHED | FAULT_SENSOR_FAULT | FAULT_SENSOR_STOP)) == (
+        FAULT_ESTOP_LATCHED | FAULT_SENSOR_FAULT | FAULT_SENSOR_STOP
     )
     assert odom_stop.left_mmps == 0 and odom_stop.right_mmps == 0
 
