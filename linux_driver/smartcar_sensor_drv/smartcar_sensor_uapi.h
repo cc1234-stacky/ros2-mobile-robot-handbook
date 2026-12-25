@@ -32,7 +32,9 @@
 #define SMARTCAR_FAULT_ESTOP    (1U << 0)
 #define SMARTCAR_FAULT_INJECTED (1U << 1)
 
-/* Fixed-size 24-byte sample record (identical alignment on 32/64-bit) */
+/* Fixed-size 24-byte sample record with explicit 4-byte tail pad so sizeof()
+ * and field offsets are identical across 32-bit (incl. i386) and 64-bit ABIs
+ * with zero implicit compiler padding holes. */
 struct smartcar_sample {
     uint64_t timestamp_ns;
     int32_t  dist_mm;       /* -1 = no echo / invalid */
@@ -40,6 +42,7 @@ struct smartcar_sample {
     uint8_t  fault_flags;
     uint16_t vbat_mv;
     uint32_t seq;
+    uint32_t reserved;      /* Explicit zero-initialized tail pad */
 };
 
 struct smartcar_stats {

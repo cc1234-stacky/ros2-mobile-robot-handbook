@@ -70,6 +70,6 @@ CM_ BO_ 514 "0x202 MCU to Host wheel encoder odometry and motor PWM @ 50 Hz";
 CM_ BO_ 769 "0x301 MCU to Host FreeRTOS & bxCAN health heartbeat @ 2 Hz";
 CM_ SG_ 257 flags "bit0=estop_clear_req, bit1=enable";
 CM_ SG_ 513 dist_mm "-1 means no echo / invalid ultrasonic reading";
-CM_ SG_ 513 fault_flags "bit0=estop_latched, bit1=watchdog_timeout, bit2=undervoltage, bit3=sensor_fault, bit4=can_alive_fault";
+CM_ SG_ 513 fault_flags "bit0=estop_latched, bit1=watchdog_timeout, bit2=undervoltage, bit3=sensor_fault, bit4=can_alive_fault, bit5=sensor_stop";
 
 VAL_ 769 fsm_state 0 "INIT" 1 "READY" 2 "CREEP" 3 "ESTOP" 4 "UNDERVOLTAGE" 5 "WATCHDOG" 6 "SENSOR_STOP" ;

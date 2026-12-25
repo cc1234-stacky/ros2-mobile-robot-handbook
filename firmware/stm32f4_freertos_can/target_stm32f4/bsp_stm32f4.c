@@ -10,7 +10,10 @@ static uint16_t s_prev_enc_l = 0u;
 static uint16_t s_prev_enc_r = 0u;
 static uint32_t s_adc_vdda_mv = 3300UL;
 
-#define BSP_ADC_EOC_TIMEOUT_LOOPS  100000UL
+#define BSP_ADC_EOC_TIMEOUT_LOOPS   100000UL
+#define BSP_CLOCK_TIMEOUT_LOOPS     1000000UL
+#define BSP_CAN_INIT_TIMEOUT_LOOPS  200000UL
+#define BSP_IWDG_SR_TIMEOUT_LOOPS   200000UL
 
 static bool adc1_sample_channel_raw(uint32_t channel, uint16_t *out_raw) {
     uint32_t timeout = BSP_ADC_EOC_TIMEOUT_LOOPS;
@@ -44,12 +47,22 @@ static void gpio_set_af(GPIO_TypeDef *gpio, uint32_t pin, uint32_t af) {
 }
 
 void bsp_clock_init_168mhz(void) {
+    uint32_t timeout;
+    bool hse_ok = true;
+
     /* Enable FPU CP10/CP11 full access */
     SCB_CPACR |= (0xFUL << 20u);
 
-    /* Enable HSE (8 MHz external crystal assumed on Discovery/carrier V2.0) */
+    /* Enable HSE (8 MHz external crystal assumed on Discovery/carrier V2.0) with bounded timeout */
     RCC->CR |= (1UL << 16u);
-    while ((RCC->CR & (1UL << 17u)) == 0u) {}
+    timeout = BSP_CLOCK_TIMEOUT_LOOPS;
+    while ((RCC->CR & (1UL << 17u)) == 0u) {
+        if (--timeout == 0u) {
+            hse_ok = false;
+            RCC->CR &= ~(1UL << 16u); /* Disable failed HSE and fall back to internal 16 MHz HSI */
+            break;
+        }
+    }
 
     /* Enable PWR clock and Voltage Regulator Scale 1 */
     RCC->APB1ENR |= (1UL << 28u);
@@ -58,17 +71,39 @@ void bsp_clock_init_168mhz(void) {
     /* Flash 5 wait states + prefetch + I/D cache for 168 MHz */
     FLASH->ACR = (5UL << 0u) | (1UL << 8u) | (1UL << 9u) | (1UL << 10u);
 
-    /* PLL: HSE=8MHz / PLLM=8 * PLLN=336 / PLLP=2 => 168 MHz SYSCLK, PLLQ=7 => 48 MHz */
-    RCC->PLLCFGR = (8UL << 0u) | (336UL << 6u) | (0UL << 16u) | (1UL << 22u) | (7UL << 24u);
+    /* PLL -> 168 MHz SYSCLK, 48 MHz PLLQ:
+     *   HSE=8 MHz:  PLLM=8,  PLLN=336, PLLP=2 (/2), PLLSRC=1 (HSE)
+     *   HSI=16 MHz: PLLM=16, PLLN=336, PLLP=2 (/2), PLLSRC=0 (HSI fallback) */
+    if (hse_ok) {
+        RCC->PLLCFGR = (8UL << 0u) | (336UL << 6u) | (0UL << 16u) | (1UL << 22u) | (7UL << 24u);
+    } else {
+        RCC->PLLCFGR = (16UL << 0u) | (336UL << 6u) | (0UL << 16u) | (0UL << 22u) | (7UL << 24u);
+    }
 
     /* AHB=168 MHz (/1), APB1=42 MHz (/4), APB2=84 MHz (/2) */
     RCC->CFGR = (0UL << 4u) | (5UL << 10u) | (4UL << 13u);
 
     RCC->CR |= (1UL << 24u); /* PLLON */
-    while ((RCC->CR & (1UL << 25u)) == 0u) {}
+    timeout = BSP_CLOCK_TIMEOUT_LOOPS;
+    while ((RCC->CR & (1UL << 25u)) == 0u) {
+        if (--timeout == 0u) {
+            /* Fail-safe: stay on 16 MHz HSI rather than spinning forever */
+            RCC->CR &= ~(1UL << 24u);
+            RCC->CFGR = 0u;
+            SystemCoreClock = 16000000UL;
+            return;
+        }
+    }
 
-    RCC->CFGR |= 2UL; /* SW = PLL */
-    while ((RCC->CFGR & (3UL << 2u)) != (2UL << 2u)) {}
+    RCC->CFGR = (RCC->CFGR & ~3UL) | 2UL; /* SW = PLL */
+    timeout = BSP_CLOCK_TIMEOUT_LOOPS;
+    while ((RCC->CFGR & (3UL << 2u)) != (2UL << 2u)) {
+        if (--timeout == 0u) {
+            RCC->CFGR &= ~3UL; /* Revert SW to HSI */
+            SystemCoreClock = 16000000UL;
+            return;
+        }
+    }
 
     SystemCoreClock = 168000000UL;
 }
@@ -109,6 +144,8 @@ void bsp_motor_pwm_init(void) {
     TIM1->BDTR = (1UL << 15u); /* MOE */
     TIM1->CCR1 = 0u;
     TIM1->CCR2 = 0u;
+    TIM1->EGR = 1u;  /* UG=1: latch PSC/ARR/CCR shadow registers before CEN */
+    TIM1->SR = 0u;
     TIM1->CR1 = (1UL << 7u) | (1UL << 0u); /* ARPE + CEN */
 }
 
@@ -278,8 +315,15 @@ void bsp_can1_init_500kbps(void) {
     gpio_set_af(GPIOB, 8u, 9u);
     gpio_set_af(GPIOB, 9u, 9u);
 
+    uint32_t timeout;
+
     CAN1->MCR |= (1UL << 0u); /* INRQ */
-    while ((CAN1->MSR & (1UL << 0u)) == 0u) {}
+    timeout = BSP_CAN_INIT_TIMEOUT_LOOPS;
+    while ((CAN1->MSR & (1UL << 0u)) == 0u) {
+        if (--timeout == 0u) {
+            return;
+        }
+    }
     CAN1->MCR &= ~(1UL << 1u); /* Exit SLEEP */
     CAN1->MCR |= (1UL << 6u);  /* ABOM: Automatic bus-off recovery */
 
@@ -290,14 +334,14 @@ void bsp_can1_init_500kbps(void) {
      */
     CAN1->BTR = (0UL << 24u) | (1UL << 20u) | (10UL << 16u) | (5UL << 0u);
 
-    /* Filter bank 0: accept only standard ID 0x101 (CMD_VEL) into FIFO0 */
+    /* Filter bank 0: accept only standard ID 0x101 data frames (IDE=0, RTR=0) into FIFO0 */
     CAN1->FMR |= (1UL << 0u); /* FINIT */
     CAN1->FA1R &= ~(1UL << 0u);
     CAN1->FM1R &= ~(1UL << 0u); /* Mask mode */
     CAN1->FS1R |= (1UL << 0u);  /* 32-bit scale */
     CAN1->FFA1R &= ~(1UL << 0u); /* Assign to FIFO0 */
     CAN1->sFilterRegister[0].FR1 = (SMARTCAR_CAN_ID_CMD_VEL << 21u);
-    CAN1->sFilterRegister[0].FR2 = (0x7FFUL << 21u) | (1UL << 2u); /* Exact StdID, data frame */
+    CAN1->sFilterRegister[0].FR2 = (0x7FFUL << 21u) | (1UL << 2u) | (1UL << 1u); /* Exact StdID + IDE=0 + RTR=0 */
     CAN1->FA1R |= (1UL << 0u);
     CAN1->FMR &= ~(1UL << 0u);
 
@@ -306,7 +350,12 @@ void bsp_can1_init_500kbps(void) {
     nvic_enable_irq(CAN1_RX0_IRQn);
 
     CAN1->MCR &= ~(1UL << 0u); /* Leave init mode */
-    while ((CAN1->MSR & (1UL << 0u)) != 0u) {}
+    timeout = BSP_CAN_INIT_TIMEOUT_LOOPS;
+    while ((CAN1->MSR & (1UL << 0u)) != 0u) {
+        if (--timeout == 0u) {
+            return;
+        }
+    }
 }
 
 bool bsp_can1_transmit(const BspCanFrame *frame) {
@@ -396,12 +445,23 @@ void bsp_uart2_send_str(const char *s) {
 }
 
 void bsp_iwdg_init(void) {
-    /* ~500 ms hardware watchdog: LSI ~32 kHz / 32 = 1 kHz, reload = 500 */
-    IWDG->KR = 0x5555u;
+    uint32_t timeout;
+
+    /* ~500 ms hardware watchdog: LSI ~32 kHz / 32 = 1 kHz, reload = 500 (RM0090 §21.3.2) */
+    IWDG->KR = 0xCCCCu; /* Enable IWDG & LSI */
+    IWDG->KR = 0x5555u; /* Unlock PR/RLR */
+
+    timeout = BSP_IWDG_SR_TIMEOUT_LOOPS;
+    while ((IWDG->SR & (1UL << 0u)) != 0u && --timeout > 0u) {} /* Wait PVU == 0 */
     IWDG->PR = 3u;
+
+    timeout = BSP_IWDG_SR_TIMEOUT_LOOPS;
+    while ((IWDG->SR & (1UL << 1u)) != 0u && --timeout > 0u) {} /* Wait RVU == 0 */
     IWDG->RLR = 500u;
-    IWDG->KR = 0xAAAAu;
-    IWDG->KR = 0xCCCCu;
+
+    timeout = BSP_IWDG_SR_TIMEOUT_LOOPS;
+    while ((IWDG->SR & 0x03UL) != 0u && --timeout > 0u) {} /* Wait PVU & RVU sync */
+    IWDG->KR = 0xAAAAu; /* Reload with updated RLR */
 }
 
 void bsp_iwdg_kick(void) {

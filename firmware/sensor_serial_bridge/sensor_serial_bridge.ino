@@ -37,12 +37,16 @@ const int PIN_BIN2 = A0;
 const float WHEEL_BASE_M            = 0.145f;
 const float MAX_WHEEL_SPEED_MPS     = 0.45f;
 const float RIGHT_PWM_COMPENSATION  = 1.00f; // Adjust if open-loop straight drive drifts
-const unsigned long SAMPLE_MS       = 50UL;  // 20 Hz non-blocking scheduler
+const unsigned long SAMPLE_MS       = 50UL;  // 20 Hz IR + $SENS telemetry scheduler
+const unsigned long ULTRASONIC_MIN_PERIOD_MS = 60UL; // >= 60 ms HC-SR04 datasheet cycle (prevents echo crosstalk)
 const unsigned long CMD_WATCHDOG_MS = 500UL; // Auto-stop motors if host UART drops
 
-unsigned long lastSampleMs = 0;
-unsigned long lastCmdRxMs  = 0;
-String rxBuffer            = "";
+unsigned long lastSampleMs     = 0;
+unsigned long lastUltrasonicMs = 0;
+unsigned long lastCmdRxMs      = 0;
+float cachedDistCm             = -1.0f;
+bool ultrasonicInit            = false;
+String rxBuffer                = "";
 
 // Latched emergency stop: set when a valid ultrasonic reading is <= 18 cm.
 // While latched, forward and in-place-turn $VEL commands are stopped
@@ -59,7 +63,7 @@ const uint8_t ESTOP_CLEAR_SAMPLES = 3;
 // (aligned with STM32 safety_fsm.c):
 //   - >= 3 consecutive invalid samples -> symmetric |linX| <= 0.08 m/s & angZ = 0
 //     (applies to both forward and reverse, including reverse under ESTOP)
-//   - >= 20 consecutive invalid samples (~1 s @ 20 Hz) -> full all-direction stop
+//   - >= 20 consecutive fresh invalid samples (~2 s @ ~10 Hz HC-SR04 cycle) -> full all-direction stop
 //     (overrides ESTOP reverse escape)
 uint8_t invalidRangeStreak = 0;
 const uint8_t INVALID_CREEP_SAMPLES = 3;
@@ -291,35 +295,43 @@ void loop() {
   }
   lastSampleMs = nowMs;
 
-  float distCm = readUltrasonicCm();
-  updateSafetyBuzzer(distCm);
+  // Trigger HC-SR04 at >= 60 ms post-echo spacing (every 2nd 50 ms tick => ~10 Hz)
+  // per datasheet to avoid reverberation crosstalk, while keeping 20 Hz IR + $SENS TX.
+  if (!ultrasonicInit || (nowMs - lastUltrasonicMs >= ULTRASONIC_MIN_PERIOD_MS)) {
+    cachedDistCm = readUltrasonicCm();
+    lastUltrasonicMs = millis();
+    ultrasonicInit = true;
+    updateSafetyBuzzer(cachedDistCm);
 
-  // Latched local fail-safe brake, independent of host state. Invalid
-  // readings (-1) do not clear estopLatched, and also escalate local
-  // sensor-fault protection (creep after 3 frames, stop after 20 frames).
-  if (distCm < 0.0f) {
-    if (invalidRangeStreak < 255) {
-      ++invalidRangeStreak;
-    }
-    estopClearCount = 0;
-    if (invalidRangeStreak >= INVALID_STOP_SAMPLES) {
-      applyDifferentialTwist(0.0f, 0.0f);
-    }
-  } else {
-    invalidRangeStreak = 0;
-    if (distCm <= 18.0f) {
-      estopLatched = true;
+    // Latched local fail-safe brake, independent of host state. Invalid
+    // readings (-1) do not clear estopLatched, and also escalate local
+    // sensor-fault protection (creep after 3 fresh samples, stop after 20).
+    if (cachedDistCm < 0.0f) {
+      if (invalidRangeStreak < 255) {
+        ++invalidRangeStreak;
+      }
       estopClearCount = 0;
-      applyDifferentialTwist(0.0f, 0.0f);
-    } else if (estopLatched && distCm >= 22.0f) {
-      if (++estopClearCount >= ESTOP_CLEAR_SAMPLES) {
-        estopLatched = false;
-        estopClearCount = 0;
+      if (invalidRangeStreak >= INVALID_STOP_SAMPLES) {
+        applyDifferentialTwist(0.0f, 0.0f);
       }
     } else {
-      estopClearCount = 0;
+      invalidRangeStreak = 0;
+      if (cachedDistCm <= 18.0f) {
+        estopLatched = true;
+        estopClearCount = 0;
+        applyDifferentialTwist(0.0f, 0.0f);
+      } else if (estopLatched && cachedDistCm >= 22.0f) {
+        if (++estopClearCount >= ESTOP_CLEAR_SAMPLES) {
+          estopLatched = false;
+          estopClearCount = 0;
+        }
+      } else {
+        estopClearCount = 0;
+      }
     }
   }
+
+  float distCm = cachedDistCm;
 
   char maskStr[5];
   for (int i = 0; i < 4; ++i) {

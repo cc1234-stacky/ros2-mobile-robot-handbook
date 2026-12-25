@@ -13,7 +13,7 @@
     fragment@0 {
         target-path = "/";
         __overlay__ {
-            smartcar_sensor@0 {
+            smartcar_sensor {
                 compatible = "smartcar,carrier-sensor-v2";
                 status = "okay";
                 sample-rate-hz = <50>;

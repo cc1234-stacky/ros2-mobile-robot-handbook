@@ -391,9 +391,12 @@ private slots:
         QCoreApplication::processEvents();
         QVERIFY(gl->lastDistanceM() < 0.0);
 
-        if (gl->context() && gl->context()->isValid()) {
-            QVERIFY(gl->isGlReady());
+        if (!gl->context() || !gl->context()->isValid()) {
+            window.close();
+            QCoreApplication::processEvents();
+            QSKIP("No valid OpenGL 3.3 Core context on current QPA platform (e.g. offscreen); skipping GL readiness assertion");
         }
+        QVERIFY(gl->isGlReady());
         window.close();
         QCoreApplication::processEvents();
     }

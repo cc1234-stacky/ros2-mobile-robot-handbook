@@ -32,6 +32,7 @@ from tests.hil_protocol.can_codec import (
     FAULT_CAN_ALIVE,
     FAULT_ESTOP_LATCHED,
     FAULT_SENSOR_FAULT,
+    FAULT_SENSOR_STOP,
     FAULT_UNDERVOLTAGE,
     FAULT_WATCHDOG,
     FSM_CREEP,
@@ -182,6 +183,8 @@ class VirtualSmartCarECU:
             flags |= FAULT_UNDERVOLTAGE
         if self._sensor_fault:
             flags |= FAULT_SENSOR_FAULT
+        if self._invalid_streak >= 20:
+            flags |= FAULT_SENSOR_STOP
         if self._can_alive_fault:
             flags |= FAULT_CAN_ALIVE
         self.fault_flags = flags

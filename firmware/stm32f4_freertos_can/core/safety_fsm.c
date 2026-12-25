@@ -255,6 +255,9 @@ void smartcar_safety_step(SmartCarSafetyFsm *fsm, uint32_t now_ms,
     if (fsm->sensor_fault) {
         flags |= SMARTCAR_FAULT_SENSOR_FAULT;
     }
+    if (fsm->invalid_streak >= SMARTCAR_INVALID_STOP_SAMPLES) {
+        flags |= SMARTCAR_FAULT_SENSOR_STOP;
+    }
     if (fsm->can_alive_fault) {
         flags |= SMARTCAR_FAULT_CAN_ALIVE;
     }
