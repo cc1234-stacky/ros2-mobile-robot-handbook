@@ -1,6 +1,7 @@
 #include "glviewport.h"
 
 #include <QMouseEvent>
+#include <QOpenGLContext>
 #include <QWheelEvent>
 #include <QtMath>
 #include <vector>
@@ -57,13 +58,26 @@ GlViewport::GlViewport(QWidget *parent)
 
 GlViewport::~GlViewport()
 {
-    if (!glReady_ || !context())
+    cleanupGL();
+}
+
+void GlViewport::cleanupGL()
+{
+    if (!glReady_ || !context() || !context()->isValid()) {
+        glReady_ = false;
         return;
+    }
     makeCurrent();
-    cubeVbo_.destroy();
-    cubeVao_.destroy();
-    gridVbo_.destroy();
-    gridVao_.destroy();
+    if (cubeVbo_.isCreated())
+        cubeVbo_.destroy();
+    if (cubeVao_.isCreated())
+        cubeVao_.destroy();
+    if (gridVbo_.isCreated())
+        gridVbo_.destroy();
+    if (gridVao_.isCreated())
+        gridVao_.destroy();
+    shader_.removeAllShaders();
+    glReady_ = false;
     doneCurrent();
 }
 
@@ -82,9 +96,27 @@ void GlViewport::initializeGL()
         return;
     }
 
+    // Re-initialize cleanly if Qt recreates the OpenGL context (e.g. screen change/reparent).
+    if (cubeVbo_.isCreated())
+        cubeVbo_.destroy();
+    if (cubeVao_.isCreated())
+        cubeVao_.destroy();
+    if (gridVbo_.isCreated())
+        gridVbo_.destroy();
+    if (gridVao_.isCreated())
+        gridVao_.destroy();
+    shader_.removeAllShaders();
+
+    if (context()) {
+        disconnect(context(), &QOpenGLContext::aboutToBeDestroyed, this, &GlViewport::cleanupGL);
+        connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, &GlViewport::cleanupGL,
+                Qt::DirectConnection);
+    }
+
     if (!shader_.addShaderFromSourceCode(QOpenGLShader::Vertex, kVertShader) ||
         !shader_.addShaderFromSourceCode(QOpenGLShader::Fragment, kFragShader) ||
         !shader_.link()) {
+        shader_.removeAllShaders();
         glReady_ = false;
         return;
     }
@@ -93,6 +125,7 @@ void GlViewport::initializeGL()
     colorLoc_ = shader_.uniformLocation("uColor");
 
     buildGeometry();
+    resizeGL(width(), height());
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.08f, 0.11f, 0.16f, 1.0f);
     glReady_ = true;
@@ -152,6 +185,7 @@ void GlViewport::paintGL()
     if (!glReady_)
         return;
 
+    glEnable(GL_DEPTH_TEST);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     const float yaw = qDegreesToRadians(yawDeg_);
     const float pitch = qDegreesToRadians(pitchDeg_);
@@ -165,7 +199,8 @@ void GlViewport::paintGL()
     view.lookAt(eye, target, QVector3D(0.0f, 1.0f, 0.0f));
     const QMatrix4x4 vp = proj_ * view;
 
-    shader_.bind();
+    if (!shader_.bind())
+        return;
 
     // Ground grid
     gridVao_.bind();
@@ -203,20 +238,45 @@ void GlViewport::paintGL()
 
 void GlViewport::mousePressEvent(QMouseEvent *event)
 {
-    lastMouse_ = event->pos();
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = true;
+        lastMouse_ = event->position().toPoint();
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mousePressEvent(event);
 }
 
 void GlViewport::mouseMoveEvent(QMouseEvent *event)
 {
-    const QPoint delta = event->pos() - lastMouse_;
-    lastMouse_ = event->pos();
-    yawDeg_ -= delta.x() * 0.5f;
-    pitchDeg_ = qBound(5.0f, pitchDeg_ + delta.y() * 0.4f, 80.0f);
-    update();
+    if (dragging_ && (event->buttons() & Qt::LeftButton)) {
+        const QPoint cur = event->position().toPoint();
+        const QPoint delta = cur - lastMouse_;
+        lastMouse_ = cur;
+        yawDeg_ -= delta.x() * 0.5f;
+        pitchDeg_ = qBound(5.0f, pitchDeg_ + delta.y() * 0.4f, 80.0f);
+        if (glReady_)
+            update();
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mouseMoveEvent(event);
+}
+
+void GlViewport::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = false;
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mouseReleaseEvent(event);
 }
 
 void GlViewport::wheelEvent(QWheelEvent *event)
 {
     camDist_ = qBound(0.6f, camDist_ - event->angleDelta().y() * 0.0015f, 6.0f);
-    update();
+    if (glReady_)
+        update();
+    event->accept();
 }

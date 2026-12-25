@@ -254,6 +254,8 @@ ros2-mobile-robot-handbook/
 ├── sim/
 │   └── closed_loop_sim.py                        # 2D 差速闭环物理仿真与 GIF/量化曲线生成脚本
 ├── requirements.txt                              # Python 实时运行依赖（离线自检零外部依赖）
+├── requirements-dev.txt                          # 开发测试依赖
+├── requirements-hil.txt                          # Pytest SIL 虚拟总线测试依赖（python-can/cantools/pyserial）
 ├── config/
 │   └── robot_params.yaml                         # 串口、视觉、控制三节点统一 YAML 参数配置
 ├── hardware/
@@ -281,12 +283,22 @@ ros2-mobile-robot-handbook/
 │   ├── smartcar_3d_scene_map.ply                 # 视觉三维重建彩色点云（2,417 米制体素（合成走廊仿真生成，非实景扫描））
 │   └── smartcar_3d_voxel_map.stl                 # 三维体素重建网格模型（10,888 三角面片）
 ├── firmware/
-│   └── sensor_serial_bridge/
-│       └── sensor_serial_bridge.ino              # 自主编写下位机 C 固件（TB6612FNG + 双向协议 + 看门狗）
+│   ├── sensor_serial_bridge/
+│   │   └── sensor_serial_bridge.ino              # V1.0 下位机 C 固件（TB6612FNG + 双向 XOR 协议 + 看门狗 + ≥60 ms HC-SR04）
+│   └── stm32f4_freertos_can/                     # V2.0 STM32F407 + FreeRTOS + bxCAN 固件与可移植 C11 核心
+│       ├── core/                                 # crc8 / can_protocol / pid / safety_fsm（宿主与 MCU 共用）
+│       ├── target_stm32f4/                       # STM32F407VGT6 寄存器级 BSP + 4 FreeRTOS 任务 + 链接脚本
+│       ├── dbc/smartcar_v2.dbc                   # CAN 2.0A (500 kbps) DBC 数据库
+│       └── tests/test_firmware_core.c            # 宿主 C11 核心单测与黄金向量导出
+├── linux_driver/
+│   └── smartcar_sensor_drv/                      # 嵌入式 Linux 字符驱动（kfifo/poll/ioctl/sysfs/Dual MIT/GPL）与 DT Overlay
 ├── launch/
 │   └── smartcar_full_stack.launch.py             # ROS 2 Humble 三节点一键启动 Launch 文件
 ├── host_qt/
-│   └── smartcar_gcs/                             # Qt 6 上位机（独立于 colcon 包，直连 MCU 串口协议，见其 README）
+│   └── smartcar_gcs/                             # Qt 6 上位机（2D 场景 / OpenGL 3.3 3D / OpenCV Vision Lab / QTest）
+├── models/
+│   ├── README.md                                 # ONNX 深度模型契约与哈希校验说明
+│   └── onnx_manifest.example.json                # ONNX 模型清单示例
 ├── src/
 │   ├── serial_bridge_node.py                     # UART $SENS/$VEL 双向校验桥接节点（含自检）
 │   ├── vision_lane_detector.py                   # OpenCV 单目巡线与红标识别节点（含零依赖自检）
@@ -294,10 +306,13 @@ ros2-mobile-robot-handbook/
 │   ├── vision_3d_mapper_node.py                  # 单目视觉三维空间重建与点云/体素建图节点（含自检）
 │   └── pid_track_avoid_node.py                   # 多模态融合 PID 循迹避障节点（含自检）
 ├── tools/
+│   ├── verify_depth_model.py                     # ONNX 深度模型校验工具
 │   └── vision_eval.py                            # 视觉流水线评测 harness（合成/真实帧，口径见 tests/data/vision/README.md）
 ├── tests/
 │   ├── run_all_verification.py                   # 一键全量回归测试与硬件/BOM 完整性审计脚本
-│   └── test_vision_pipeline.py                   # OpenCV 流水线合成帧 pytest（CI vision-tests job）
+│   ├── test_vision_pipeline.py                   # OpenCV 流水线合成帧 pytest（CI vision-tests job）
+│   ├── data/vision/README.md                     # 真实视觉采集与标注规范
+│   └── hil_protocol/                             # Pytest SIL 虚拟总线测试（python-can / pyserial / C-Python parity）
 └── docs/
     ├── 01-hardware-wiring-and-calibration.md     # 自研双面 PCB 载板设计、接线与标定 SOP
     ├── 02-serial-protocol-and-firmware.md        # 自主下位机固件与双向串口校验协议参考
@@ -309,6 +324,8 @@ ros2-mobile-robot-handbook/
     ├── 08-power-budget-and-bringup-report.md     # 电源树功耗热耗校核与单板 Bring-Up 验收手册
     ├── 09-visual-3d-spatial-mapping.md           # 单目视觉三维空间重建、点云/体素建图与 RViz2 指南
     ├── 10-v2-hardware-power-protection-and-j6-proposal.md # V2.0 电源保护/Buck/J6 防呆改板建议（不改 V1.0）
+    ├── 11-stm32-freertos-can-and-linux-driver.md # V2.0 STM32F407 FreeRTOS/CAN、Linux 字符驱动与 Pytest SIL 指南
+    ├── csdn-qt-opencv-article.md                 # Qt 6 上位机与 OpenCV 视觉流水线工程复盘长文
     └── assets/                                   # 闭环仿真 GIF、量化对比曲线与三维建图渲染图
 ```
 

@@ -247,6 +247,14 @@ jobs:
           make all dtbo test-app
           modinfo smartcar_sensor.ko
           ./test_smartcar_dev --selftest-uapi
+      - name: Verify Linux >= 6.15 hrtimer_setup() branch compiles cleanly
+        run: |
+          rm -rf "$RUNNER_TEMP/drv_check_615"
+          cp -r linux_driver/smartcar_sensor_drv "$RUNNER_TEMP/drv_check_615"
+          cd "$RUNNER_TEMP/drv_check_615"
+          make clean
+          make KCFLAGS="-DSMARTCAR_FORCE_HRTIMER_SETUP_CHECK" all
+          modinfo smartcar_sensor.ko
 
   hil-protocol-tests:
     name: Pytest SIL Protocol (python-can virtual + pyserial loop:// + cantools)

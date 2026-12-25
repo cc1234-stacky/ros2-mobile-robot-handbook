@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(struct smartcar_sample) == 24u, "smartcar_sample must be 24 bytes");
+_Static_assert(sizeof(struct smartcar_stats) == 16u, "smartcar_stats must be 16 bytes");
+#endif
+
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
@@ -29,7 +34,8 @@ static int selftest_uapi(void) {
         offsetof(struct smartcar_sample, ir_mask) != 12u ||
         offsetof(struct smartcar_sample, fault_flags) != 13u ||
         offsetof(struct smartcar_sample, vbat_mv) != 14u ||
-        offsetof(struct smartcar_sample, seq) != 16u) {
+        offsetof(struct smartcar_sample, seq) != 16u ||
+        offsetof(struct smartcar_sample, reserved) != 20u) {
         fprintf(stderr, "FAIL: smartcar_sample field offsets mismatch\n");
         fail++;
     }

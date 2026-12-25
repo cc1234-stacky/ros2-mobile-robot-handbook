@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Dual MIT/GPL
 /*
  * SmartCar Carrier V2.0 - Embedded Linux Platform & Character Device Driver Demo
  *
@@ -35,8 +35,21 @@
 
 #include "smartcar_sensor_uapi.h"
 
-#define SMARTCAR_FIFO_DEPTH     64
-#define SMARTCAR_ESTOP_TRIP_MM  180
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0) && defined(SMARTCAR_FORCE_HRTIMER_SETUP_CHECK)
+/* CI compile-verification shim matching upstream Linux >= 6.15 hrtimer_setup() signature. */
+static inline void hrtimer_setup(struct hrtimer *timer,
+                                 enum hrtimer_restart (*function)(struct hrtimer *),
+                                 clockid_t clock_id, enum hrtimer_mode mode)
+{
+    hrtimer_init(timer, clock_id, mode);
+    timer->function = function;
+}
+#endif
+
+#define SMARTCAR_FIFO_DEPTH          64
+#define SMARTCAR_ESTOP_TRIP_MM       180U
+#define SMARTCAR_ESTOP_TRIP_MIN_MM   50U
+#define SMARTCAR_ESTOP_TRIP_MAX_MM   1000U
 
 static bool auto_register_pdev = false;
 module_param(auto_register_pdev, bool, 0444);
@@ -52,6 +65,8 @@ struct smartcar_drv {
     struct hrtimer timer;
     ktime_t period;
     uint32_t sample_rate_hz;
+    uint32_t estop_threshold_mm;
+    const char *label;
 
     struct mutex io_mutex; /* Serializes timer reconfiguration vs remove() */
     spinlock_t lock;
@@ -101,7 +116,7 @@ static enum hrtimer_restart smartcar_hrtimer_cb(struct hrtimer *t)
         dist = drv->sim_dist_mm;
     }
 
-    if (dist >= 0 && dist <= SMARTCAR_ESTOP_TRIP_MM)
+    if (dist >= 0 && (uint32_t)dist <= drv->estop_threshold_mm)
         drv->estop_latched = true;
 
     s.timestamp_ns = ktime_get_ns();
@@ -111,6 +126,7 @@ static enum hrtimer_restart smartcar_hrtimer_cb(struct hrtimer *t)
                     (drv->fault_injected ? SMARTCAR_FAULT_INJECTED : 0U);
     s.vbat_mv = 7420U;
     s.seq = drv->seq++;
+    s.reserved = 0U;
 
     if (!kfifo_put(&drv->fifo, s))
         drv->total_dropped++;
@@ -286,8 +302,14 @@ static const struct file_operations smartcar_fops = {
 static ssize_t sample_rate_hz_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
     struct smartcar_drv *drv = dev_get_drvdata(dev);
+    unsigned long flags;
+    uint32_t rate_hz;
+
     (void)attr;
-    return sysfs_emit(buf, "%u\n", drv->sample_rate_hz);
+    spin_lock_irqsave(&drv->lock, flags);
+    rate_hz = drv->sample_rate_hz;
+    spin_unlock_irqrestore(&drv->lock, flags);
+    return sysfs_emit(buf, "%u\n", rate_hz);
 }
 
 static ssize_t sample_rate_hz_store(struct device *dev, struct device_attribute *attr,
@@ -309,18 +331,35 @@ static DEVICE_ATTR_RW(sample_rate_hz);
 static ssize_t estop_latched_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
     struct smartcar_drv *drv = dev_get_drvdata(dev);
+    unsigned long flags;
+    bool estop;
+
     (void)attr;
-    return sysfs_emit(buf, "%d\n", drv->estop_latched ? 1 : 0);
+    spin_lock_irqsave(&drv->lock, flags);
+    estop = drv->estop_latched;
+    spin_unlock_irqrestore(&drv->lock, flags);
+    return sysfs_emit(buf, "%d\n", estop ? 1 : 0);
 }
 static DEVICE_ATTR_RO(estop_latched);
 
 static ssize_t stats_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
     struct smartcar_drv *drv = dev_get_drvdata(dev);
+    unsigned long flags;
+    uint32_t rate_hz;
+    uint32_t produced;
+    uint32_t dropped;
+    bool estop;
+
     (void)attr;
+    spin_lock_irqsave(&drv->lock, flags);
+    rate_hz = drv->sample_rate_hz;
+    produced = drv->total_produced;
+    dropped = drv->total_dropped;
+    estop = drv->estop_latched;
+    spin_unlock_irqrestore(&drv->lock, flags);
     return sysfs_emit(buf, "rate=%u produced=%u dropped=%u estop=%d\n",
-                      drv->sample_rate_hz, drv->total_produced,
-                      drv->total_dropped, drv->estop_latched ? 1 : 0);
+                      rate_hz, produced, dropped, estop ? 1 : 0);
 }
 static DEVICE_ATTR_RO(stats);
 
@@ -336,6 +375,8 @@ static int smartcar_probe(struct platform_device *pdev)
 {
     struct smartcar_drv *drv;
     u32 dt_rate = 50U;
+    u32 dt_estop_mm = SMARTCAR_ESTOP_TRIP_MM;
+    const char *dt_label = SMARTCAR_DEV_NAME;
     int ret;
 
     /* Single /dev/smartcar_sensor instance: reject duplicate probes (e.g. DT + auto_register). */
@@ -355,12 +396,19 @@ static int smartcar_probe(struct platform_device *pdev)
     INIT_KFIFO(drv->fifo);
     init_waitqueue_head(&drv->wq);
 
-    if (pdev->dev.of_node)
+    if (pdev->dev.of_node) {
         of_property_read_u32(pdev->dev.of_node, "sample-rate-hz", &dt_rate);
+        of_property_read_u32(pdev->dev.of_node, "estop-threshold-mm", &dt_estop_mm);
+        of_property_read_string(pdev->dev.of_node, "label", &dt_label);
+    }
     if (dt_rate < 1U || dt_rate > 200U)
         dt_rate = 50U;
+    if (dt_estop_mm < SMARTCAR_ESTOP_TRIP_MIN_MM || dt_estop_mm > SMARTCAR_ESTOP_TRIP_MAX_MM)
+        dt_estop_mm = SMARTCAR_ESTOP_TRIP_MM;
 
     drv->sample_rate_hz = dt_rate;
+    drv->estop_threshold_mm = dt_estop_mm;
+    drv->label = dt_label;
     drv->period = ktime_set(0, 1000000000UL / dt_rate);
     drv->sim_dist_mm = 600;
     drv->sim_dir = -1;
@@ -395,7 +443,7 @@ static int smartcar_probe(struct platform_device *pdev)
 
     platform_set_drvdata(pdev, drv);
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0) || defined(SMARTCAR_FORCE_HRTIMER_SETUP_CHECK)
     hrtimer_setup(&drv->timer, smartcar_hrtimer_cb, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
     hrtimer_init(&drv->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -403,8 +451,8 @@ static int smartcar_probe(struct platform_device *pdev)
 #endif
     hrtimer_start(&drv->timer, drv->period, HRTIMER_MODE_REL);
 
-    dev_info(&pdev->dev, "smartcar_sensor ready (/dev/%s @ %u Hz, simulated sampler)\n",
-             SMARTCAR_DEV_NAME, drv->sample_rate_hz);
+    dev_info(&pdev->dev, "smartcar_sensor ready (/dev/%s label=%s @ %u Hz, estop<=%u mm, simulated sampler)\n",
+             SMARTCAR_DEV_NAME, drv->label, drv->sample_rate_hz, drv->estop_threshold_mm);
     return 0;
 
 err_class_destroy:
@@ -495,6 +543,6 @@ static void __exit smartcar_exit(void)
 module_init(smartcar_init);
 module_exit(smartcar_exit);
 
-MODULE_LICENSE("MIT");
+MODULE_LICENSE("Dual MIT/GPL");
 MODULE_AUTHOR("SmartCar Engineering Lab");
 MODULE_DESCRIPTION("SmartCar V2.0 char device driver with kfifo, poll, ioctl, sysfs and DT binding");
