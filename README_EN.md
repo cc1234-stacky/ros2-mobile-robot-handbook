@@ -35,7 +35,7 @@ On a tight `R = 0.26 m` chicane (`config/robot_params.yaml` defaults + 50 ms UAR
 
 ### Monocular Visual 3D Spatial Mapping (`src/vision_3d_mapper_node.py`)
 
-Reconstructs metric 3D physical environments from the `-25°` onboard USB camera using URDF `SE(3)` extrinsics, Ground-Plane IPM + Two-View ORB-SfM triangulation (zero-weight CPU mode) or ONNX dense depth (`Depth Anything V2` / `MiDaS` with live ground-plane self-calibration & outlier/jump guards), exporting ROS 2 `/mapping/pointcloud`, colored **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)** (`2,417` voxels @ 2.5 cm; legacy synthetic-anchor simulation RMSE **`5.05 mm`**, scale err **`0.29%`**, *not live ONNX field accuracy*), and 3D voxel mesh **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**:
+Reconstructs metric 3D physical environments from the `-25°` onboard USB camera using URDF `SE(3)` extrinsics, Ground-Plane IPM + Two-View ORB-SfM triangulation (zero-weight CPU mode) or ONNX dense depth (`Depth Anything V2` / `MiDaS` with live ground-plane self-calibration & outlier/jump guards), exporting ROS 2 `/mapping/pointcloud`, colored **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)** (`2,417` voxels @ 2.5 cm; legacy synthetic-anchor simulation under `--demo-map` config `num_poses=24, stride_px=10` gives RMSE **`5.05 mm`**, scale err **`0.29%`**, *not live ONNX field accuracy*; distinct from `--self-test` Case 5's faster `num_poses=10, stride_px=24` config at `4.99 mm`), and 3D voxel mesh **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**:
 
 ![Visual 3D Spatial Reconstruction](./docs/assets/visual_3d_spatial_reconstruction.png)
 

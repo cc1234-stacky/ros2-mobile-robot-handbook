@@ -32,7 +32,7 @@
 
 ### 单目视觉三维空间建模与稠密点云重建（[`src/vision_3d_mapper_node.py`](./src/vision_3d_mapper_node.py)）
 
-利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS，live 路径采用地面平面几何自标定 + 离群/跳变保护）** 双后端，将环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素；旧版理想化合成锚点仿真下三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**，*不代表 live ONNX 实测精度*）及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
+利用小车 `-25°` 摄像头与 URDF `SE(3)` 外参，支持 **CPU 零权重（地面 IPM + 双视图 ORB-SfM 三角化）** 与 **ONNX 稠密深度模型（Depth Anything V2 / MiDaS，live 路径采用地面平面几何自标定 + 离群/跳变保护）** 双后端，将环境重建为 **ROS 2 `PointCloud2`**、彩色点云 **[`mapping/smartcar_3d_scene_map.ply`](./mapping/smartcar_3d_scene_map.ply)**（`2,417` 个 2.5 cm 彩色体素；`--demo-map` 高密度演示配置 `num_poses=24, stride_px=10` 的旧版理想化合成锚点仿真下三维 RMSE **`5.05 mm`**、尺度误差 **`0.29%`**，*不代表 live ONNX 实测精度*；与下文第 4 节 `--self-test` 快速自检配置 `num_poses=10, stride_px=24` 所得 `4.99 mm` 为不同采样配置）及 3D 体素网格 **[`mapping/smartcar_3d_voxel_map.stl`](./mapping/smartcar_3d_voxel_map.stl)**，完整原理与部署见 [09. 单目视觉三维空间建模指南](./docs/09-visual-3d-spatial-mapping.md)：
 
 ![Visual 3D Spatial Reconstruction](./docs/assets/visual_3d_spatial_reconstruction.png)
 
@@ -160,6 +160,8 @@ python3 tests/run_all_verification.py
 [ALL CHECKS PASSED] 6/6 verification suites succeeded (28 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
 ```
 
+> **3D RMSE 口径说明**：第 1 节的 `5.05 mm` 来自 `--demo-map` 高密度演示配置（`num_poses=24, stride_px=10`，生成 `2,417` 体素）；此处 `4.99 mm` 来自 `--self-test` Case 5 快速回归配置（`num_poses=10, stride_px=24`，生成 `1,108` 体素），二者对应不同采样配置。
+
 ### 步骤 2：在 Ubuntu + ROS 2 Humble 上编译安装或一键拉起全栈节点
 
 ```bash
@@ -246,9 +248,15 @@ python3 tools/vision_eval.py --synthetic   # 合成帧 harness 回归校验（�
 ros2-mobile-robot-handbook/
 ├── README.md                                     # 中文主手册（含动态仿真 GIF、PCB 与整车 3D 展示）
 ├── README_EN.md                                  # English Developer Guide（英文技术手册）
+├── LICENSE                                       # MIT 开源许可证
+├── RELEASE_NOTES_v1.0.0.md                       # V1.0.0 里程碑发布说明
 ├── .github/workflows/ci.yml                      # GitHub Actions 自动化 CI 测试流水线
 ├── package.xml / setup.py / setup.cfg            # 标准 ROS 2 Humble colcon 功能包元数据
-├── smartcar_bringup/                             # colcon 安装入口包装模块
+├── resource/
+│   └── smartcar_bringup                          # ROS 2 ament_index 资源索引标记文件
+├── smartcar_bringup/                             # ROS 2 colcon 安装入口包装模块
+│   ├── __init__.py                               # 包初始化文件
+│   └── entrypoints.py                            # ros2 run 节点入口桥接（兼容 colcon 安装路径）
 ├── urdf/
 │   └── smartcar.urdf                             # 1:1 对应 CAD 坐标的 ROS 2 REP-103 整车 URDF
 ├── sim/
