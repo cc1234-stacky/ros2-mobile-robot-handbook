@@ -1,0 +1,75 @@
+VERSION ""
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIGTYPE_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: HOST MCU
+
+BO_ 257 CMD_VEL: 8 HOST
+ SG_ linear_mmps : 0|16@1- (1,0) [-1000|1000] "mm/s" MCU
+ SG_ angular_mradps : 16|16@1- (1,0) [-3000|3000] "mrad/s" MCU
+ SG_ flags : 32|8@1+ (1,0) [0|255] "" MCU
+ SG_ reserved : 40|8@1+ (1,0) [0|255] "" MCU
+ SG_ alive_counter : 48|8@1+ (1,0) [0|15] "" MCU
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" MCU
+
+BO_ 513 SENS_TELEMETRY: 8 MCU
+ SG_ dist_mm : 0|16@1- (1,0) [-1|5000] "mm" HOST
+ SG_ ir_mask : 16|8@1+ (1,0) [0|15] "" HOST
+ SG_ fault_flags : 24|8@1+ (1,0) [0|255] "" HOST
+ SG_ vbat_mv : 32|16@1+ (1,0) [0|16000] "mV" HOST
+ SG_ alive_counter : 48|8@1+ (1,0) [0|15] "" HOST
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" HOST
+
+BO_ 514 WHEEL_ODOM: 8 MCU
+ SG_ left_mmps : 0|16@1- (1,0) [-2000|2000] "mm/s" HOST
+ SG_ right_mmps : 16|16@1- (1,0) [-2000|2000] "mm/s" HOST
+ SG_ pwm_l_permille : 32|16@1- (1,0) [-1000|1000] "permille" HOST
+ SG_ pwm_r_permille : 48|16@1- (1,0) [-1000|1000] "permille" HOST
+
+BO_ 769 DIAG_HEARTBEAT: 8 MCU
+ SG_ fsm_state : 0|8@1+ (1,0) [0|15] "" HOST
+ SG_ can_tec : 8|8@1+ (1,0) [0|255] "" HOST
+ SG_ can_rec : 16|8@1+ (1,0) [0|255] "" HOST
+ SG_ min_stack_words : 24|8@1+ (1,0) [0|255] "words" HOST
+ SG_ free_heap_kb : 32|16@1+ (1,0) [0|65535] "KB" HOST
+ SG_ uptime_s : 48|16@1+ (1,0) [0|65535] "s" HOST
+
+CM_ BO_ 257 "0x101 Host to MCU velocity command with SAE-J1850 CRC-8 over bytes 0..6";
+CM_ BO_ 513 "0x201 MCU to Host sensor telemetry @ 50 Hz with SAE-J1850 CRC-8 over bytes 0..6";
+CM_ BO_ 514 "0x202 MCU to Host wheel encoder odometry and motor PWM @ 50 Hz";
+CM_ BO_ 769 "0x301 MCU to Host FreeRTOS & bxCAN health heartbeat @ 2 Hz";
+CM_ SG_ 257 flags "bit0=estop_clear_req, bit1=enable";
+CM_ SG_ 513 dist_mm "-1 means no echo / invalid ultrasonic reading";
+CM_ SG_ 513 fault_flags "bit0=estop_latched, bit1=watchdog_timeout, bit2=undervoltage, bit3=sensor_fault, bit4=can_alive_fault";
+
+VAL_ 769 fsm_state 0 "INIT" 1 "READY" 2 "CREEP" 3 "ESTOP" 4 "UNDERVOLTAGE" 5 "WATCHDOG" 6 "SENSOR_STOP" ;

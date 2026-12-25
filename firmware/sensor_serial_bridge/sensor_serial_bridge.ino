@@ -45,18 +45,22 @@ unsigned long lastCmdRxMs  = 0;
 String rxBuffer            = "";
 
 // Latched emergency stop: set when a valid ultrasonic reading is <= 18 cm.
-// While latched, forward and in-place-turn $VEL commands are ignored
-// (reverse is allowed so the
-// car can back away). Clears only after ESTOP_CLEAR_SAMPLES consecutive valid
-// readings >= 22 cm, so a host command cannot override the brake between
-// 50 ms samples.
+// While latched, forward and in-place-turn $VEL commands are stopped
+// (reverse is allowed while ultrasonic is healthy; when invalidRangeStreak >= 3
+// reverse is clamped to [-INVALID_CREEP_MAX_MPS, 0] with angZ = 0, and
+// invalidRangeStreak >= 20 forces a full all-direction stop overriding ESTOP).
+// Clears only after ESTOP_CLEAR_SAMPLES consecutive valid readings >= 22 cm,
+// so a host command cannot override the brake between 50 ms samples.
 bool estopLatched = false;
 uint8_t estopClearCount = 0;
 const uint8_t ESTOP_CLEAR_SAMPLES = 3;
 
-// Local sensor-fault protection for repeated invalid ultrasonic (-1.0) frames:
-//   - >= 3 consecutive invalid samples -> clamp forward speed to creep limit
-//   - >= 20 consecutive invalid samples (~1 s @ 20 Hz) -> local stop (reverse ok)
+// Local sensor-fault protection for repeated invalid ultrasonic (-1.0) frames
+// (aligned with STM32 safety_fsm.c):
+//   - >= 3 consecutive invalid samples -> symmetric |linX| <= 0.08 m/s & angZ = 0
+//     (applies to both forward and reverse, including reverse under ESTOP)
+//   - >= 20 consecutive invalid samples (~1 s @ 20 Hz) -> full all-direction stop
+//     (overrides ESTOP reverse escape)
 uint8_t invalidRangeStreak = 0;
 const uint8_t INVALID_CREEP_SAMPLES = 3;
 const uint8_t INVALID_STOP_SAMPLES  = 20;
@@ -201,30 +205,33 @@ void processHostVelFrame(const String &line) {
     return; // Reject NaN/Inf without refreshing the 500 ms watchdog
   }
   lastCmdRxMs = millis();
-  if (estopLatched && (linX > 0.0f || (linX == 0.0f && angZ != 0.0f))) {
-    return;  // Latched e-stop: forward / in-place turn refused (turning can
-             // sweep the chassis into the obstacle); reverse stays allowed.
-             // Note: while readings stay invalid (-1) the latch cannot clear;
-             // reverse away or reset. This is intentional fail-safe behaviour.
-  }
+  // Priority order (aligned with STM32 safety_fsm.c):
+  //   1) invalidRangeStreak >= 20 -> full all-direction fail-safe stop (overrides ESTOP)
+  //   2) estopLatched -> forward / in-place turn stopped; reverse allowed while healthy,
+  //      clamped to [-INVALID_CREEP_MAX_MPS, 0] with angZ = 0 when invalidRangeStreak >= 3
+  //   3) invalidRangeStreak >= 3 -> symmetric |linX| <= INVALID_CREEP_MAX_MPS, angZ = 0
   if (invalidRangeStreak >= INVALID_STOP_SAMPLES) {
-    if (linX > 0.0f || (linX == 0.0f && angZ != 0.0f)) {
+    applyDifferentialTwist(0.0f, 0.0f);
+    return;  // Persistent ultrasonic failure (>= 20 samples): full stop in all directions
+  }
+  if (estopLatched) {
+    if (linX < 0.0f) {
+      if (invalidRangeStreak >= INVALID_CREEP_SAMPLES) {
+        linX = constrain(linX, -INVALID_CREEP_MAX_MPS, 0.0f);
+        angZ = 0.0f;
+      }
+    } else {
+      // Latched e-stop: forward, zero, or in-place turn stopped (turning can
+      // sweep the chassis into the obstacle). While readings stay invalid (-1)
+      // the latch cannot clear; back away within limits or reset.
       applyDifferentialTwist(0.0f, 0.0f);
-      return;  // Local sensor-fault stop; reverse still allowed
+      return;
     }
   } else if (invalidRangeStreak >= INVALID_CREEP_SAMPLES) {
-    // Limit outer-wheel speed for forward AND in-place turns during
-    // invalid-range creep; reverse (linX < 0) stays exempt so the robot can back out.
-    if (linX > 0.0f || (linX == 0.0f && angZ != 0.0f)) {
-      float vLeft  = linX - 0.5f * angZ * WHEEL_BASE_M;
-      float vRight = linX + 0.5f * angZ * WHEEL_BASE_M;
-      float maxWheel = fmax(fabs(vLeft), fabs(vRight));
-      if (maxWheel > INVALID_CREEP_MAX_MPS) {
-        float s = INVALID_CREEP_MAX_MPS / maxWheel;
-        linX *= s;
-        angZ *= s;
-      }
-    }
+    // Short ultrasonic dropout (>= 3 samples): symmetric |linX| clamp and zero angular rate
+    // (no reverse exemption).
+    linX = constrain(linX, -INVALID_CREEP_MAX_MPS, INVALID_CREEP_MAX_MPS);
+    angZ = 0.0f;
   }
   applyDifferentialTwist(linX, angZ);
 }
@@ -294,6 +301,7 @@ void loop() {
     if (invalidRangeStreak < 255) {
       ++invalidRangeStreak;
     }
+    estopClearCount = 0;
     if (invalidRangeStreak >= INVALID_STOP_SAMPLES) {
       applyDifferentialTwist(0.0f, 0.0f);
     }

@@ -9,6 +9,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTabWidget>
 #include <QTimer>
 
 #ifdef Q_OS_LINUX
@@ -17,6 +18,7 @@
 #include <unistd.h>
 #endif
 
+#include "glviewport.h"
 #include "mainwindow.h"
 #include "protocol.h"
 #include "scenemapview.h"
@@ -350,13 +352,50 @@ private slots:
         QVERIFY(velTimer != nullptr);
         QVERIFY(!velTimer->isActive());
 
-        // Sliders start disabled and zeroed: no stale command to resend.
-        const auto sliders = window.findChildren<QSlider *>();
-        QCOMPARE(sliders.size(), 2);
-        for (QSlider *slider : sliders) {
+        // Drive sliders start disabled and zeroed: no stale command to resend.
+        auto *linSlider = window.findChild<QSlider *>(QStringLiteral("linearSlider"));
+        auto *angSlider = window.findChild<QSlider *>(QStringLiteral("angularSlider"));
+        QVERIFY(linSlider != nullptr && angSlider != nullptr);
+        for (QSlider *slider : {linSlider, angSlider}) {
             QVERIFY(!slider->isEnabled());
             QCOMPARE(slider->value(), 0);
         }
+    }
+
+    void glViewportTracksTelemetryWithoutCrash()
+    {
+        MainWindow window;
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("viewTabs"));
+        auto *gl = window.findChild<GlViewport *>(QStringLiteral("glViewport"));
+        QVERIFY(tabs != nullptr);
+        QVERIFY(gl != nullptr);
+
+        // Select the 3D OpenGL tab and show() the window so Qt creates the
+        // backing surface and triggers initializeGL() / resizeGL() / paintGL().
+        tabs->setCurrentWidget(gl);
+        window.show();
+        QCoreApplication::processEvents();
+
+        gl->setTelemetry(0.32, 0b1001);
+        gl->repaint();
+        QCoreApplication::processEvents();
+        QVERIFY(qAbs(gl->lastDistanceM() - 0.32) < 1e-6);
+        QCOMPARE(gl->lastIrMask(), 0b1001);
+
+        gl->setTelemetry(0.12, 0b0110);
+        gl->repaint();
+        QCoreApplication::processEvents();
+
+        gl->setTelemetry(-1.0, 0b0000);
+        gl->repaint();
+        QCoreApplication::processEvents();
+        QVERIFY(gl->lastDistanceM() < 0.0);
+
+        if (gl->context() && gl->context()->isValid()) {
+            QVERIFY(gl->isGlReady());
+        }
+        window.close();
+        QCoreApplication::processEvents();
     }
 };
 

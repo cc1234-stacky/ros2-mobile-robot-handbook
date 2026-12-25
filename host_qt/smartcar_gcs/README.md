@@ -29,13 +29,18 @@ host cannot silently drift apart.
 ## Build & test
 
 ```bash
-# Ubuntu: sudo apt install qt6-base-dev libqt6serialport6-dev cmake g++
+# Ubuntu: sudo apt install qt6-base-dev qt6-serialport-dev libopencv-dev libgl1-mesa-dri libegl1 cmake g++
 cd host_qt/smartcar_gcs   # from the repository root; there is no CMakeLists.txt at the root
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSMARTCAR_REQUIRE_OPENCV=ON
 cmake --build build -j
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ./build/smartcar_gcs
 ```
+
+## V0.2 Tabs: 3D OpenGL 3.3 Core & C++ OpenCV Vision Lab
+
+- **3D OpenGL (`GlViewport`)**: Modern OpenGL 3.3 Core Profile (`QOpenGLWidget` + GLSL 330 core shaders, VAO/VBO, orbit/zoom camera) rendering the ground grid, SmartCar chassis, 4 IR indicator cubes, and live dynamic ultrasonic obstacle wall colored by safety band (`<= 0.18 m` red, `<= 0.40 m` amber, `> 0.40 m` green).
+- **OpenCV Vision Lab (`VisionPanel` / `VisionProcessor`)**: Built automatically when OpenCV (`core`, `imgproc`, `imgcodecs`) is detected (pass `-DSMARTCAR_REQUIRE_OPENCV=ON` to enforce). Runs trapezoidal ROI → Gaussian blur → Fixed/Otsu/Adaptive threshold → morphological open → Canny edges → contour centroid fitting → `matchTemplate` target detection, with `tst_vision` QTest covering synthetic frames.
 
 ## No hardware? Use the fake MCU
 

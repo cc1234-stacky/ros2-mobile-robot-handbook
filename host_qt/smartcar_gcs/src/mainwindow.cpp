@@ -15,14 +15,19 @@
 #include <QSlider>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 
 #include "csvrecorder.h"
+#include "glviewport.h"
 #include "scenemapview.h"
 #include "serialworker.h"
 #include "telemetryplot.h"
+#ifdef SMARTCAR_HAS_OPENCV
+#include "visionpanel.h"
+#endif
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -198,10 +203,20 @@ MainWindow::MainWindow(QWidget *parent)
     connect(stopButton_, &QPushButton::clicked, this, &MainWindow::stopCar);
 
     auto *centre = new QWidget;
+    auto *viewTabs = new QTabWidget;
+    viewTabs->setObjectName(QStringLiteral("viewTabs"));
+    viewTabs->addTab(sceneView_, tr("2D Scene"));
+    glViewport_ = new GlViewport;
+    viewTabs->addTab(glViewport_, tr("3D OpenGL"));
+#ifdef SMARTCAR_HAS_OPENCV
+    visionPanel_ = new VisionPanel;
+    viewTabs->addTab(visionPanel_, tr("OpenCV Vision Lab"));
+#endif
+
     auto *centreLayout = new QHBoxLayout(centre);
     centreLayout->setContentsMargins(12, 12, 12, 8);
     centreLayout->setSpacing(12);
-    centreLayout->addWidget(sceneView_, 1);
+    centreLayout->addWidget(viewTabs, 1);
     centreLayout->addWidget(driveBox);
     setCentralWidget(centre);
 
@@ -340,6 +355,8 @@ void MainWindow::onTelemetry(const SensTelemetry &frame)
     hasLatest_ = true;
     ++framesThisSecond_;
     sceneView_->setTelemetry(frame.distanceM, frame.irMask);
+    if (glViewport_)
+        glViewport_->setTelemetry(frame.distanceM, frame.irMask);
     plot_->appendSample(frame.distanceM);
     if (recorder_->isRecording())
         recorder_->record(frame);

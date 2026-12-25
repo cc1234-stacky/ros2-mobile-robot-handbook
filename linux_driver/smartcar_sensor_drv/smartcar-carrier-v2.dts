@@ -1,0 +1,55 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * SmartCar Carrier V2.0 Device Tree Overlay
+ *   - Fragment 0: virtual/platform sensor bridge ("smartcar,carrier-sensor-v2")
+ *   - Fragment 1: companion SPI0 MCP2515 CAN controller (can0 @ 500 kbps)
+ */
+
+/ {
+    compatible = "smartcar,carrier-v2", "raspberrypi,bcm2711";
+
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            smartcar_sensor@0 {
+                compatible = "smartcar,carrier-sensor-v2";
+                status = "okay";
+                sample-rate-hz = <50>;
+                estop-threshold-mm = <180>;
+                label = "smartcar-carrier-v2-sensor";
+            };
+        };
+    };
+
+    fragment@1 {
+        target = <&spi0>;
+        __overlay__ {
+            status = "okay";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            can0: mcp2515@0 {
+                compatible = "microchip,mcp2515";
+                reg = <0>;
+                spi-max-frequency = <10000000>;
+                clocks = <&mcp2515_osc>;
+                interrupt-parent = <&gpio>;
+                interrupts = <25 8>; /* GPIO25 IRQ_TYPE_LEVEL_LOW */
+                status = "okay";
+            };
+        };
+    };
+
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            mcp2515_osc: mcp2515-oscillator {
+                compatible = "fixed-clock";
+                #clock-cells = <0>;
+                clock-frequency = <8000000>;
+            };
+        };
+    };
+};

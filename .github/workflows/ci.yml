@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile all Python sources (catches syntax errors CI self-tests miss)
-        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py tools/*.py
+        run: python3 -m py_compile src/*.py sim/*.py launch/*.py smartcar_bringup/*.py hardware/generate_smartcar_pcb.py mechanical/scripts/*.py tests/*.py tests/hil_protocol/*.py tools/*.py
       - name: Parse YAML config and URDF/package XML
         run: |
           pip install pyyaml
@@ -187,22 +187,101 @@ jobs:
           fi
           echo "Tracked worktree clean."
   qt-host:
-    name: Qt6 Ground Station Build + QTest
+    name: Qt6 Ground Station + OpenGL + OpenCV Build + QTest
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Install Qt6 Widgets/SerialPort/Test
+      - name: Install Qt6 Widgets/SerialPort/OpenGL/Test & OpenCV
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qt6-base-dev libqt6serialport6-dev cmake g++
+            qt6-base-dev qt6-serialport-dev libopencv-dev \
+            libgl1-mesa-dri libegl1 cmake g++
       - name: Build smartcar_gcs
         run: |
-          cmake -S host_qt/smartcar_gcs -B build-qt -DCMAKE_BUILD_TYPE=Release
+          cmake -S host_qt/smartcar_gcs -B build-qt -DCMAKE_BUILD_TYPE=Release -DSMARTCAR_REQUIRE_OPENCV=ON
           cmake --build build-qt -j
       - name: Run Qt host QTests (offscreen)
         run: QT_QPA_PLATFORM=offscreen ctest --test-dir build-qt --output-on-failure
+
+  stm32-firmware:
+    name: STM32F407 FreeRTOS + bxCAN Cross-Compile & Host C11 Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM GCC, CMake, Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi cmake ninja-build gcc
+      - name: Run portable C11 core tests (ASan + UBSan)
+        run: |
+          cd firmware/stm32f4_freertos_can
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Icore \
+            core/crc8.c core/can_protocol.c core/pid.c core/safety_fsm.c \
+            tests/test_firmware_core.c -o /tmp/test_firmware_core -lm
+          /tmp/test_firmware_core
+      - name: Clone FreeRTOS-Kernel V11.1.0 & cross-compile Cortex-M4F ELF
+        run: |
+          git clone --depth 1 --branch V11.1.0 https://github.com/FreeRTOS/FreeRTOS-Kernel.git /tmp/FreeRTOS-Kernel
+          cmake -S firmware/stm32f4_freertos_can -B /tmp/build-stm32 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
+            -DFREERTOS_KERNEL_PATH=/tmp/FreeRTOS-Kernel
+          cmake --build /tmp/build-stm32
+
+  linux-driver:
+    name: Linux Char Driver (.ko) + Device Tree Overlay (.dtbo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kernel headers and dtc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            linux-headers-$(uname -r) device-tree-compiler build-essential
+      - name: Build module, DTBO, and run UAPI self-test
+        run: |
+          cd linux_driver/smartcar_sensor_drv
+          make all dtbo test-app
+          modinfo smartcar_sensor.ko
+          ./test_smartcar_dev --selftest-uapi
+
+  hil-protocol-tests:
+    name: Pytest SIL Protocol (python-can virtual + pyserial loop:// + cantools)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SIL test dependencies
+        run: pip install -r requirements-hil.txt
+      - name: Build host C11 test_firmware_core for C/Python parity
+        run: |
+          mkdir -p firmware/stm32f4_freertos_can/build_host
+          gcc -std=c11 -Wall -Wextra -Werror -Ifirmware/stm32f4_freertos_can/core \
+            firmware/stm32f4_freertos_can/core/crc8.c \
+            firmware/stm32f4_freertos_can/core/can_protocol.c \
+            firmware/stm32f4_freertos_can/core/pid.c \
+            firmware/stm32f4_freertos_can/core/safety_fsm.c \
+            firmware/stm32f4_freertos_can/tests/test_firmware_core.c \
+            -o firmware/stm32f4_freertos_can/build_host/test_firmware_core -lm
+      - name: Run SIL protocol suite with HTML/JUnit/Coverage reports (DUT modules only)
+        run: |
+          mkdir -p reports
+          python -m pytest tests/hil_protocol -v \
+            --html=reports/hil_report.html --self-contained-html \
+            --junitxml=reports/junit.xml \
+            --cov=tests.hil_protocol.can_codec --cov=tests.hil_protocol.virtual_ecu \
+            --cov-report=xml:reports/coverage.xml --cov-report=term-missing
+      - name: Upload SIL test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: hil-test-reports
+          path: reports/
 
   vision-tests:
     name: OpenCV Pipeline Pytest
