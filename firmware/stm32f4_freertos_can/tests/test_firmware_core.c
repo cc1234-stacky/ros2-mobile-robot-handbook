@@ -227,6 +227,8 @@ static void test_safety_fsm(void) {
     }
     smartcar_safety_step(&fsm, 920u, &out);
     CHECK(out.state == FSM_CREEP &&
+          (out.fault_flags & SMARTCAR_FAULT_SENSOR_FAULT) != 0u &&
+          (out.fault_flags & SMARTCAR_FAULT_SENSOR_STOP) == 0u &&
           fabsf(out.left_mps - SMARTCAR_INVALID_CREEP_MPS) < 1e-4f &&
           fabsf(out.right_mps - SMARTCAR_INVALID_CREEP_MPS) < 1e-4f,
           "sensor_fault_creep_forward_and_ang_zero");
@@ -246,6 +248,8 @@ static void test_safety_fsm(void) {
     smartcar_safety_set_command(&fsm, -0.40f, 1.5f, 945u);
     smartcar_safety_step(&fsm, 950u, &out);
     CHECK(out.state == FSM_SENSOR_STOP &&
+          (out.fault_flags & (SMARTCAR_FAULT_SENSOR_FAULT | SMARTCAR_FAULT_SENSOR_STOP)) ==
+          (SMARTCAR_FAULT_SENSOR_FAULT | SMARTCAR_FAULT_SENSOR_STOP) &&
           out.left_mps == 0.0f && out.right_mps == 0.0f && out.filtered_dist_mm == -1,
           "sensor_fault_stop_blocks_reverse_and_ang");
 
@@ -274,8 +278,8 @@ static void test_safety_fsm(void) {
     smartcar_safety_set_command(&fsm, -0.40f, 1.5f, 956u);
     smartcar_safety_step(&fsm, 956u, &out);
     CHECK(out.state == FSM_SENSOR_STOP &&
-          (out.fault_flags & (SMARTCAR_FAULT_ESTOP_LATCHED | SMARTCAR_FAULT_SENSOR_FAULT)) ==
-          (SMARTCAR_FAULT_ESTOP_LATCHED | SMARTCAR_FAULT_SENSOR_FAULT) &&
+          (out.fault_flags & (SMARTCAR_FAULT_ESTOP_LATCHED | SMARTCAR_FAULT_SENSOR_FAULT | SMARTCAR_FAULT_SENSOR_STOP)) ==
+          (SMARTCAR_FAULT_ESTOP_LATCHED | SMARTCAR_FAULT_SENSOR_FAULT | SMARTCAR_FAULT_SENSOR_STOP) &&
           out.left_mps == 0.0f && out.right_mps == 0.0f,
           "estop_plus_20_invalid_forces_full_stop");
     /* Clear ESTOP back to healthy state for subsequent tests */

@@ -28,9 +28,11 @@ protected:
     void paintGL() override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
 private:
+    void cleanupGL();
     void buildGeometry();
     void drawBox(const QMatrix4x4 &vp, const QVector3D &center,
                  const QVector3D &scale, const QVector3D &color);
@@ -51,6 +53,7 @@ private:
     float yawDeg_ = -35.0f;
     float pitchDeg_ = 26.0f;
     float camDist_ = 2.1f;
+    bool dragging_ = false;
     QPoint lastMouse_;
     QMatrix4x4 proj_;
 };

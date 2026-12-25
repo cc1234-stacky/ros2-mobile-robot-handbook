@@ -22,6 +22,7 @@ extern "C" {
 #define SMARTCAR_FAULT_UNDERVOLTAGE     (1u << 2)
 #define SMARTCAR_FAULT_SENSOR_FAULT     (1u << 3)
 #define SMARTCAR_FAULT_CAN_ALIVE        (1u << 4)
+#define SMARTCAR_FAULT_SENSOR_STOP      (1u << 5)
 
 #define SMARTCAR_LINEAR_MIN_MMPS        (-1000)
 #define SMARTCAR_LINEAR_MAX_MMPS        (1000)
