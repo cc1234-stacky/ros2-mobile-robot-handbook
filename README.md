@@ -135,7 +135,7 @@ flowchart LR
 
 ### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
 
-仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉零依赖自检（4 场景，旧版 `VisionLaneProcessor`；live 节点的 OpenCV 流水线 `vision_cv_pipeline.py` 由 CI `vision-tests` job 的合成帧 pytest 单独覆盖，不在此零依赖套件内）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`）：
+仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉零依赖自检（4 场景，旧版 `VisionLaneProcessor`；live 节点的 OpenCV 流水线 `vision_cv_pipeline.py` 由 CI `vision-tests` job 的合成帧 pytest 单独覆盖，不在此零依赖套件内）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项零依赖单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`；注：此处 **28 项单测 / 58 项工程产物** 属于 V1.0 `run_all_verification.py` 套件，与第 6 节文档 11 中 V2.0 STM32 C11 核心的 **58/58 断言** 及 Pytest SIL 的 **28/28 用例** 为两套独立计数）：
 
 ```bash
 git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
@@ -179,7 +179,7 @@ ros2 launch launch/smartcar_full_stack.launch.py
 仓库提供独立于 ROS 2 `colcon` 的 **Qt 6 Widgets 地面站上位机**，直接通过同一套 `$SENS` / `$VEL` 异或串口协议与下位机通信，提供 2D 障碍物与四路红外场景视图、15 s 实时超声曲线、20 Hz 速度指令保活、CSV 录制/回放，以及支持手动输入虚拟串口路径（如 `socat` 创建的 `/tmp/vcar1`）的可编辑端口选择框：
 
 ```bash
-# Ubuntu 24.04 依赖：sudo apt install qt6-base-dev libqt6serialport6-dev cmake g++
+# Ubuntu 24.04 依赖：sudo apt install qt6-base-dev qt6-serialport-dev cmake g++
 cd host_qt/smartcar_gcs
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -236,6 +236,7 @@ python3 tools/vision_eval.py --synthetic   # 合成帧 harness 回归校验（�
 | **08** | [电源树功耗热耗校核与单板 Bring-Up 调试验收规范](./docs/08-power-budget-and-bringup-report.md) | 2S 电源树功耗预算、LM7805 压差温升与 V2.0 演进分析、1000 μF 瞬态计算、4 阶段 Bring-Up 与复测闭环模板 |
 | **09** | [单目视觉三维空间建模与稠密点云/体素建图指南](./docs/09-visual-3d-spatial-mapping.md) | 针孔 `SE(3)` 外参反投影、双视图 ORB-SfM 三角化、ONNX 深度模型契约/哈希校验 + 地面平面自标定（含离群/跳变保护）、`.PLY`/`.STL`/RViz2 3D 建图 |
 | **10** | [V2.0 硬件改板建议：电源保护、Buck 升级与 J6 防呆](./docs/10-v2-hardware-power-protection-and-j6-proposal.md) | 仅建议文档（不改已签核 V1.0 PCB）：3 A PTC/保险丝、PMOS 防反接、5 V Buck、低电压检测、J6 去 5 V 防呆、BOM 草案与验证清单 |
+| **11** | [V2.0 工程进阶：STM32F407 FreeRTOS/CAN、Linux 字符驱动与 Pytest SIL](./docs/11-stm32-freertos-can-and-linux-driver.md) | 可移植 C11 核心（`test_firmware_core` **58/58 断言**，Cortex-M4F 交叉编译待 CI 验证）、STM32F407 寄存器级 BSP + bxCAN DBC、Linux `kfifo`/`poll`/`ioctl` 模拟采样驱动与 DT Overlay、`python-can`+`pyserial` 虚拟总线 SIL 测试（`pytest tests/hil_protocol` **28/28 用例 PASS**，被测模块覆盖率 95%；注：该组 **58/58 断言 + 28/28 SIL 用例** 独立于第 4 节 `run_all_verification.py` 的 28 项零依赖单测 + 58 项工程产物审计） |
 
 ---
 

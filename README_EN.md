@@ -95,7 +95,7 @@ cd ros2-mobile-robot-handbook
 python3 tests/run_all_verification.py
 ```
 
-Verifies all **28/28 unit scenarios** (control, 2D vision zero-dependency self-test of the legacy `VisionLaneProcessor` — the live node's OpenCV pipeline `vision_cv_pipeline.py` is covered separately by synthetic-frame pytest in the CI `vision-tests` job, not by this stdlib suite — UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**.
+Verifies all **28/28 zero-dependency unit scenarios** (control, 2D vision zero-dependency self-test of the legacy `VisionLaneProcessor` — the live node's OpenCV pipeline `vision_cv_pipeline.py` is covered separately by synthetic-frame pytest in the CI `vision-tests` job, not by this stdlib suite — UART, 3D visual mapping), the **2D closed-loop kinematic benchmark**, and all **58 engineering artifacts** (including 5 ISO-10303-21 STEP files, 2D DXF drawing, 3D PLY/STL map, ROS 2 `urdf/smartcar.urdf` & `package.xml`, and `BOM.csv`) in < 2 seconds using Python stdlib only — also run automatically on every push via **GitHub Actions CI**. *(Note: this **28 stdlib unit tests / 58 engineering artifacts** count belongs to V1.0 `run_all_verification.py` and is separate from the V2.0 counts in Doc 11: **58/58** C11 `test_firmware_core` assertions and **28/28** `pytest tests/hil_protocol` virtual-bus SIL test cases.)*
 
 ### Step 2: Build with `colcon` or Launch Full ROS 2 Stack on Ubuntu 22.04
 
@@ -116,7 +116,7 @@ ros2 launch launch/smartcar_full_stack.launch.py
 A standalone Qt 6 Widgets ground station (independent of ROS 2 / `colcon`) speaks the exact same `$SENS` / `$VEL` XOR UART protocol directly with the MCU, featuring a 2D obstacle/IR scene view, 15 s rolling ultrasonic plot, 20 Hz `$VEL` watchdog keepalive, CSV record/replay, and an editable port box accepting custom device paths (such as `socat` `/tmp/vcar1`):
 
 ```bash
-# Ubuntu 24.04 deps: sudo apt install qt6-base-dev libqt6serialport6-dev cmake g++
+# Ubuntu 24.04 deps: sudo apt install qt6-base-dev qt6-serialport-dev cmake g++
 cd host_qt/smartcar_gcs
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -156,6 +156,7 @@ python3 tools/vision_eval.py --synthetic   # synthetic harness check (not real-c
 - **[08 - Power-Tree Thermal Budget & 4-Stage Hardware Bring-Up Report](./docs/08-power-budget-and-bringup-report.md)**
 - **[09 - Monocular Visual 3D Spatial Mapping & Dense Point-Cloud Reconstruction](./docs/09-visual-3d-spatial-mapping.md)**
 - **[10 - V2.0 Hardware Upgrade Proposal: Power Protection, Buck & J6 Keying (proposal only, V1.0 unchanged)](./docs/10-v2-hardware-power-protection-and-j6-proposal.md)**
+- **[11 - V2.0 Engineering Expansion: STM32F407 FreeRTOS/CAN, Linux Char Driver & Pytest SIL](./docs/11-stm32-freertos-can-and-linux-driver.md)** — Portable C11 core (`test_firmware_core` **58/58** host assertions with `-Wall -Wextra -Werror`; Cortex-M4F ELF cross-compile pending CI), register-level STM32F407 BSP + bxCAN DBC, Linux `kfifo`/`poll`/`ioctl` `hrtimer`-simulated char driver & DT Overlay (UAPI selftest PASS), and `python-can` + `pyserial` virtual-bus SIL suite (`pytest tests/hil_protocol` **28/28 PASS**, 95% coverage on tested modules; separate from Step 1's 28 stdlib unit tests / 58 artifact audit)
 
 ---
 

@@ -11,9 +11,11 @@ class QPushButton;
 class QSlider;
 class QTimer;
 class CsvRecorder;
+class GlViewport;
 class SceneMapView;
 class SerialWorker;
 class TelemetryPlot;
+class VisionPanel;
 
 // QMainWindow shell: connection toolbar on top, QGraphicsView scene in the
 // centre, QPainter telemetry plot in a dock, status bar with frame rate and
@@ -62,6 +64,8 @@ private:
     QLabel *velLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
     SceneMapView *sceneView_ = nullptr;
+    GlViewport *glViewport_ = nullptr;
+    VisionPanel *visionPanel_ = nullptr;
     TelemetryPlot *plot_ = nullptr;
     QTimer *statusTimer_ = nullptr;
     // 20 Hz $VEL resend while connected: the firmware brakes after

@@ -1,9 +1,15 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-hil/
 .pytest_cache/
+.coverage
+.coverage.*
 build/
 build-qt/
+build_host/
+build_arm/
+reports/
 install/
 log/
 .DS_Store
