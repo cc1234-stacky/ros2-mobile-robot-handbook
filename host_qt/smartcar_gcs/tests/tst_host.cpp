@@ -374,24 +374,30 @@ private slots:
         // backing surface and triggers initializeGL() / resizeGL() / paintGL().
         tabs->setCurrentWidget(gl);
         window.show();
+        (void)QTest::qWaitForWindowExposed(&window, 2000);
         QCoreApplication::processEvents();
 
+        const bool hasValidGl = (gl->context() != nullptr && gl->context()->isValid());
+
         gl->setTelemetry(0.32, 0b1001);
-        gl->repaint();
+        if (hasValidGl)
+            gl->repaint();
         QCoreApplication::processEvents();
         QVERIFY(qAbs(gl->lastDistanceM() - 0.32) < 1e-6);
         QCOMPARE(gl->lastIrMask(), 0b1001);
 
         gl->setTelemetry(0.12, 0b0110);
-        gl->repaint();
+        if (hasValidGl)
+            gl->repaint();
         QCoreApplication::processEvents();
 
         gl->setTelemetry(-1.0, 0b0000);
-        gl->repaint();
+        if (hasValidGl)
+            gl->repaint();
         QCoreApplication::processEvents();
         QVERIFY(gl->lastDistanceM() < 0.0);
 
-        if (!gl->context() || !gl->context()->isValid()) {
+        if (!hasValidGl) {
             window.close();
             QCoreApplication::processEvents();
             QSKIP("No valid OpenGL 3.3 Core context on current QPA platform (e.g. offscreen); skipping GL readiness assertion");

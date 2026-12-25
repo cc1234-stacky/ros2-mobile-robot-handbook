@@ -192,18 +192,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Install Qt6 Widgets/SerialPort/OpenGL/Test & OpenCV
+      - name: Install Qt6 Widgets/SerialPort/OpenGL/Test, OpenCV & Xvfb/Mesa
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qt6-base-dev qt6-serialport-dev libopencv-dev \
-            libgl1-mesa-dri libegl1 cmake g++
+            libgl1-mesa-dri libegl1 xvfb xauth cmake g++
       - name: Build smartcar_gcs
         run: |
           cmake -S host_qt/smartcar_gcs -B build-qt -DCMAKE_BUILD_TYPE=Release -DSMARTCAR_REQUIRE_OPENCV=ON
           cmake --build build-qt -j
-      - name: Run Qt host QTests (offscreen)
-        run: QT_QPA_PLATFORM=offscreen ctest --test-dir build-qt --output-on-failure
+      - name: Run Qt host QTests (Xvfb + Mesa software OpenGL 3.3)
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            env LIBGL_ALWAYS_SOFTWARE=1 MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330 \
+            ctest --test-dir build-qt --output-on-failure -V
 
   stm32-firmware:
     name: STM32F407 FreeRTOS + bxCAN Cross-Compile & Host C11 Tests
@@ -211,10 +214,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Install ARM GCC, CMake, Ninja
+      - name: Install ARM GCC, Newlib, CMake, Ninja
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi cmake ninja-build gcc
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-build gcc
       - name: Run portable C11 core tests (ASan + UBSan)
         run: |
           cd firmware/stm32f4_freertos_can
