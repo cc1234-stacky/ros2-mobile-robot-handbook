@@ -9,10 +9,10 @@
 - **DBC 协议**：[`dbc/smartcar_v2.dbc`](../firmware/stm32f4_freertos_can/dbc/smartcar_v2.dbc)（CAN 2.0A, 500 kbps）
   - `0x101 CMD_VEL`（Host → MCU，含 SAE-J1850 CRC-8 与 modulo-16 `alive_counter`）
   - `0x201 SENS_TELEMETRY`（MCU → Host @ 50 Hz，含 `-1 mm` 无回波标记、`fault_flags` 故障位含独立 `bit5=SMARTCAR_FAULT_SENSOR_STOP` 区分蠕行与全停、电池电压与 CRC-8）
-  - `0x202 WHEEL_ODOM`（MCU → Host @ 50 Hz，编码器轮速与 PWM 千分比）
+  - `0x202 WHEEL_ODOM`（MCU → Host @ 50 Hz，编码器轮速与 PWM 千分比；**注**：当前固件中编码器轮速换算系数 `ticks_to_mps = 0.001f` 为**待标定占位值**，需按实车编码器 CPR、减速比与轮胎周长标定后再用于真实里程计/闭环调速）
   - `0x301 DIAG_HEARTBEAT`（MCU → Host @ 2 Hz，FSM 状态含独立 `FSM_SENSOR_STOP=6`、bxCAN TEC/REC、FreeRTOS 最小栈余量与堆余量）
 - **可移植 C11 核心（`core/`）**：`crc8.c`、`can_protocol.c`、`pid.c`、`safety_fsm.c`（5 帧中值滤波、180 mm 锁存急停/220 mm×3 帧迟滞解锁或安全距离门控 `CMD_FLAG_ESTOP_CLEAR`/急停期间超声正常时允许倒车、500 ms 通信看门狗与 `alive_counter` 故障停机、`CMD_FLAG_ENABLE` 使能门控、6.6 V 欠压保护、连续无效超声 `>=3` 帧置位 `SMARTCAR_FAULT_SENSOR_FAULT` 并对称限速 `±0.08 m/s` 且 `ang=0`（急停锁存下倒车同样受限于 `-0.08 m/s` 且 `ang=0`）、`>=20` 帧进入独立 `FSM_SENSOR_STOP` 状态并置位 `SMARTCAR_FAULT_SENSOR_STOP` 执行全方向停机且优先级高于 `ESTOP`，使 50 Hz `0x201` 与 2 Hz `0x301` 遥测均可明确区分蠕行与全停；并提供 `smartcar_ultrasonic_pulse_to_mm()` 区分超量程无回波与传感器故障）。
-- **STM32F407VGT6 目标层（`target_stm32f4/`）**：自研无私有 HAL 依赖的寄存器级 BSP（168 MHz 时钟含 HSE/PLL/SWS 有界超时与 HSI 回退、TIM1 20 kHz PWM 含 `EGR.UG` 立即加载预装载寄存器、TIM2 输入捕获超声含 `EGR.UG`、TIM3/4 编码器含 `CC1S/CC2S` 与 `EGR.UG`、ADC1 `ADCPRE=/4` + `VREFINT_CAL` 校准 + EOC 超时保护、bxCAN1 500 kbps 滤波器同时掩码 `StdID + IDE + RTR` 拒绝远程帧且含 INRQ 有界超时与 TX 邮箱互斥保护、IWDG 500 ms 看门狗按 RM0090 轮询 `PVU`/`RVU` 同步后重载）+ 4 个 FreeRTOS 任务与 `FromISR` 队列中断。其中 `Task_Control` 抢锁超时强制 `bsp_motor_set_pwm(0, 0)` 并复位 PID；`Task_Sensor` 按 60 ms 周期（45 ms 回波等待）触发 HC-SR04，将 `25~42 ms`（约 38 ms 空旷无回波脉宽）映射为保守安全距离 `4000 mm`，仅将无回波边沿超时、断线或异常脉宽（`<=100 us` / `>42 ms`）判定为 `-1 mm` 传感器故障，避免空旷场地误停。
+- **STM32F407VGT6 目标层（`target_stm32f4/`）**：自研无私有 HAL 依赖的寄存器级 BSP（168 MHz 时钟含 HSE/PLL/SWS 有界超时与 HSI 回退、TIM1 20 kHz PWM 含 `EGR.UG` 立即加载预装载寄存器、TIM2 输入捕获超声含 `EGR.UG`、TIM3/4 编码器含 `CC1S/CC2S` 与 `EGR.UG`、ADC1 `ADCPRE=/4` + `VREFINT_CAL` 校准 + EOC 超时保护、bxCAN1 500 kbps 滤波器同时掩码 `StdID + IDE + RTR` 拒绝远程帧且含 INRQ 有界超时与 TX 邮箱互斥保护、IWDG 500 ms 看门狗按 RM0090 轮询 `PVU`/`RVU` 同步后重载）+ 4 个 FreeRTOS 任务与 `FromISR` 队列中断。其中 `Task_Control` 抢锁超时强制 `bsp_motor_set_pwm(0, 0)` 并复位 PID（编码器轮速换算 `ticks_to_mps = 0.001f` 当前为待标定占位系数，尚未按具体电机编码器 CPR/轮径实测标定）；`Task_Sensor` 按 60 ms 周期（45 ms 回波等待）触发 HC-SR04，将 `25~42 ms`（约 38 ms 空旷无回波脉宽）映射为保守安全距离 `4000 mm`，仅将无回波边沿超时、断线或异常脉宽（`<=100 us` / `>42 ms`）判定为 `-1 mm` 传感器故障，避免空旷场地误停。
 - **无回波 `4000 mm` 映射的盲区风险与安全边界**：将 HC-SR04 `25~42 ms`（约 38 ms）超时脉宽映射为 `4000 mm` 是在“避免空旷场地误停”与“故障保守性”之间的工程折中，**存在明确的物理漏检盲区风险**——当真实障碍物为**大倾角光滑表面/镜面反射**（入射角超出约 `15°` 导致声波偏离接收探头）、**强吸音软材质**（绒布、海绵、窗帘等）、**近场 `< ~2 cm` 贴脸盲区**、**细杆/悬空障碍物**（位于波束锥角外），或换能器性能劣化仍持续输出约 `38 ms` 超时高电平时，硬件同样会输出无回波脉宽而被误判为“前方 `4000 mm` 畅通”，从而绕过 `>= 3` 帧限速与 `>= 20` 帧 `FSM_SENSOR_STOP` 停机保护。因此，该映射**不可作为单一避障安全保障**；实车部署必须叠加单目视觉/ToF 激光或机械碰撞微动开关等异构冗余传感，并在目标场地对典型材质与入射角完成实测标定。
 - **主机验证**：`gcc -std=c11 -Wall -Wextra -Werror` 编译通过，`test_firmware_core` **58/58 断言通过**；Cortex-M4F 交叉编译已配置在 CI `stm32-firmware` job 中，**本地与云端交叉编译结果待验证**。
 
@@ -50,7 +50,7 @@
 
 | 模块 | 当前已验证 | 待实机/CI 环境验证 |
 | :--- | :--- | :--- |
-| STM32F407 C11 Core | Windows MinGW GCC `-Wall -Wextra -Werror` **58/58** 单测通过 | **Cortex-M4F 交叉编译 ELF（CI `stm32-firmware` 待验证）**；STM32F407 开发板烧录与真实 CAN 收发器示波器波形 |
+| STM32F407 C11 Core | Windows MinGW GCC `-Wall -Wextra -Werror` **58/58** 单测通过 | **Cortex-M4F 交叉编译 ELF（CI `stm32-firmware` 待验证）**；STM32F407 开发板烧录、编码器轮速 `ticks_to_mps`（当前 `0.001f` 占位）实机标定与真实 CAN 收发器示波器波形 |
 | Linux 字符驱动 + DTS | Windows MinGW UAPI 布局自检 PASS（注：驱动内为 `hrtimer` 模拟采样） | CI `linux-driver` 编译 `.ko` / `.dtbo`；真实 Linux 板卡/QEMU `insmod auto_register_pdev=1` 与 `poll()`/`rmmod` 压测 |
 | Pytest SIL (虚拟 CAN/UART) | 本地 Python 3.12 实跑 **28/28 PASS**（仅统计被测模块覆盖率 **95%**，含 C/Python 实时二进制 parity，生成 HTML/JUnit/XML） | 接入真实 USB-CAN 盒与下位机进行物理台架 HIL |
 | Qt 6 OpenGL 3.3 + OpenCV C++ | 代码与 `tst_host`（含 `show()` 触发 GL 生命周期）/`tst_vision` QTest 已接入 `CMakeLists.txt` 与 CI | CI `qt-host` 编译运行；Windows/Linux 本地 GUI 实机联调与录屏 |
