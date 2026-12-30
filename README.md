@@ -9,7 +9,19 @@
 [![CSDN Blog](https://img.shields.io/badge/CSDN-硬件调试长文-FC5531)](https://blog.csdn.net/husshhssh/article/details/172630502)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-**语言 / Language**: **简体中文** | [English Developer Guide](./README_EN.md) | [CSDN 配套硬件调试长文](https://blog.csdn.net/husshhssh/article/details/172630502)
+**语言 / Language**: **简体中文** | [English Developer Guide](./README_EN.md) | **[量化基准与 SIL 故障注入压测报告 (`BENCHMARK.md`)](./BENCHMARK.md)** | [CSDN 配套硬件调试长文](https://blog.csdn.net/husshhssh/article/details/172630502)
+
+---
+
+## ⚡ 面试官 3 分钟亮点速览（3-Minute Highlights）
+
+| 工程维度 | 可复现硬指标与交付物 | 源码 / 证据入口 |
+| :--- | :--- | :--- |
+| **机电一体化硬件闭环** | 自研 `100×70 mm` 双面载板（**KiCad 8 铺铜后 0-Error / 0-Unconnected DRC**，动力/逻辑分地 + `0 Ω` 单点桥接）+ **19 件套 0-干涉 3D 总成（171/171 对 0 碰撞）** + 3 套免支撑 FDM 支架 + ISO A3 `.DXF` + REP-103 `URDF` | [`hardware/`](./hardware/SmartCar_Carrier_V1/) · [`mechanical/`](./mechanical/) · [`urdf/smartcar.urdf`](./urdf/smartcar.urdf) |
+| **多模态融合与 SIL 故障压测** | `R_min=0.26 m` S 弯闭环（真实 `TrackAvoidController @ 20 Hz`）：视觉前瞻融合较纯红外 **RMSE `-15.9%`（`8.02→6.74 mm`）、超调 `-26.2%`**；SIL 压测覆盖 **20% UART 丢帧 + 150 ms 突刺 / 执行器饱和死区 / 增益偏置漂移 / 1.5 s 视觉黑屏 / 复合故障 6 项全存活（0 误急停）**、**28 格延迟×增益稳定域扫描（22/28 通过并定位 `v/R_min` 欠压悬崖）**、超声 2 帧毛刺零误刹与持续无回波 `3 帧爬行→20 帧刹停` | [`BENCHMARK.md`](./BENCHMARK.md) · [`sim/fault_injection_benchmark.py`](./sim/fault_injection_benchmark.py) |
+| **单目 3D 建图与 OpenCV 感知** | CPU 零权重（IPM + ORB-SfM）与 ONNX 稠密深度双后端，导出 ROS 2 `PointCloud2` / `.PLY` / `.STL`（合成演示 `2,417` 体素）；live 视觉流水线含梯形 ROI、Otsu/自适应二值化与 HSV 红标识别 | [`src/vision_3d_mapper_node.py`](./src/vision_3d_mapper_node.py) · [`src/vision_cv_pipeline.py`](./src/vision_cv_pipeline.py) |
+| **V2.0 嵌入式/系统栈拓展** | **STM32F407 + FreeRTOS + bxCAN DBC**（可移植 C11 核心 **58/58 ASan+UBSan 断言** + Cortex-M4F 交叉编译）+ **嵌入式 Linux 字符驱动（`kfifo`/`poll`/`ioctl`/DTBO）** + **独立 Qt 6 Widgets/OpenGL/OpenCV 上位机** | [`firmware/stm32f4_freertos_can/`](./firmware/stm32f4_freertos_can/) · [`linux_driver/`](./linux_driver/smartcar_sensor_drv/) · [`host_qt/smartcar_gcs/`](./host_qt/smartcar_gcs/) |
+| **全链路 CI 质量门禁** | GitHub Actions **10 个并行 Job** 全自动运行：**71 个 pytest 用例**（43 视觉 + 18 CAN/UART 虚拟总线 SIL + 10 SIL 故障注入）+ **28 项零依赖场景 & 58 项产物审计** + Arduino/STM32/ROS2/Qt6/Linux `.ko`/KiCad 8 DRC | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) · [`tests/`](./tests/) |
 
 ---
 
@@ -29,6 +41,12 @@
 ![Closed-Loop Control Benchmark](./docs/assets/pid_vision_closed_loop_benchmark.png)
 
 </details>
+
+### SIL 故障注入、参数漂移与二维稳定域压测（[`sim/fault_injection_benchmark.py`](./sim/fault_injection_benchmark.py) · 详见 [`BENCHMARK.md`](./BENCHMARK.md)）
+
+针对实际跑车最易出事故的通信丢帧、电池欠压饱和、左右轮偏航漂移与超声断线盲区，新增可复现的 **SIL 故障注入压测与 28 格二维稳定域扫描**（合成赛道 SIL，直接驱动生产 `TrackAvoidController`）：6 大典型故障工况（含 20% 丢帧 + 150 ms 延迟突刺、饱和死区、+25% 增益偏置、1.5 s 视觉黑屏与多重复合压力）**全部完赛且 0 误急停**；极端欠压饱和（`±0.65 rad/s < v/R_min = 0.96 rad/s`）确定性触发 `0.50 s` 丢线安全刹停而非盲跑发散；5 帧中值窗彻底剔除连续 2 帧 `6 cm` 超声毛刺，并在持续无回波时按 `3 帧爬行 → 20 帧刹停 → 1 帧恢复` 收敛。
+
+![SIL Fault-Injection & Stability Envelope Benchmark](./docs/assets/sil_fault_injection_benchmark.png)
 
 ### 单目视觉三维空间建模与稠密点云重建（[`src/vision_3d_mapper_node.py`](./src/vision_3d_mapper_node.py)）
 
@@ -135,12 +153,15 @@ flowchart LR
 
 ### 步骤 1：克隆仓库并运行一键自动化回归验证（无需真机硬件或摄像头）
 
-仓库内置了**零外部依赖的一键回归测试套件**（已接入 **GitHub Actions CI**，每次提交自动在云端 Ubuntu 运行），自动执行控制闭环（9 场景）、2D 视觉零依赖自检（4 场景，旧版 `VisionLaneProcessor`；live 节点的 OpenCV 流水线 `vision_cv_pipeline.py` 由 CI `vision-tests` job 的合成帧 pytest 单独覆盖，不在此零依赖套件内）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项零依赖单元测试**，并核验全部 **58 项工程产物**（含 5 份 `.STEP`、`.DXF`、`.PLY`/`.STL`、ROS 2 `URDF` / `package.xml` 及 `BOM.csv`；注：此处 **28 项单测 / 58 项工程产物** 属于 V1.0 `run_all_verification.py` 套件，与第 6 节文档 11 中 V2.0 STM32 C11 核心的 **58/58 断言** 及 Pytest SIL 的 **28/28 用例** 为两套独立计数）：
+仓库提供**分层自动化验证体系**（已接入 GitHub Actions CI **10 个并行 Job**）：
+- **零依赖综合回归（`tests/run_all_verification.py`）**：仅用 Python 标准库在 `< 2 s` 内执行控制闭环（9 场景）、2D 视觉旧版自检（4 场景）、双向串口协议（7 场景）、2D 闭环物理仿真、单目视觉 3D 空间重建（8 场景）共 **28 项零依赖自检场景**，并核验全部 **58 项工程产物**（STEP/DXF/PLY/STL/URDF/BOM）。
+- **Pytest 专项套件（共 71 tests）**：[`tests/test_vision_pipeline.py`](./tests/test_vision_pipeline.py)（43 项 OpenCV 合成帧用例）+ [`tests/hil_protocol/`](./tests/hil_protocol/)（18 个虚拟 CAN/UART SIL 测试函数）+ [`tests/test_fault_injection_sil.py`](./tests/test_fault_injection_sil.py)（10 项 SIL 故障注入与稳定域压测用例），与 V2.0 STM32 C11 核心的 **58/58 断言** 各自独立计数、互不重复。
 
 ```bash
 git clone https://github.com/cc1234-stacky/ros2-mobile-robot-handbook.git
 cd ros2-mobile-robot-handbook
 python3 tests/run_all_verification.py
+python3 sim/fault_injection_benchmark.py --verify
 ```
 
 **预期终端输出摘要**：
@@ -157,7 +178,8 @@ python3 tests/run_all_verification.py
   [PASS] ROS 2 URDF verified: 12 links, 11 joints (REP-103).
   [PASS] ROS 2 package.xml (format 3) & BOM.csv verified: 24 line items, 37 total parts.
 ============================================================
-[ALL CHECKS PASSED] 6/6 verification suites succeeded (28 unit tests + closed-loop sim + 3D/2D CAD/PLY/URDF/BOM audit).
+[ALL CHECKS PASSED] 6/6 verification suites succeeded (28 stdlib self-test scenarios + closed-loop sim + 58-artifact audit).
+[SIL FAULT-INJECTION BENCHMARK] ALL ASSERTIONS PASSED (6 fault runs + brownout fail-safe + sonar FSM + 22/28 2D envelope).
 ```
 
 > **3D RMSE 口径说明**：第 1 节的 `5.05 mm` 来自 `--demo-map` 高密度演示配置（`num_poses=24, stride_px=10`，生成 `2,417` 体素）；此处 `4.99 mm` 来自 `--self-test` Case 5 快速回归配置（`num_poses=10, stride_px=24`，生成 `1,108` 体素），二者对应不同采样配置。
@@ -246,8 +268,9 @@ python3 tools/vision_eval.py --synthetic   # 合成帧 harness 回归校验（�
 
 ```text
 ros2-mobile-robot-handbook/
-├── README.md                                     # 中文主手册（含动态仿真 GIF、PCB 与整车 3D 展示）
+├── README.md                                     # 中文主手册（含 3 分钟亮点卡、动态仿真 GIF、PCB 与整车 3D 展示）
 ├── README_EN.md                                  # English Developer Guide（英文技术手册）
+├── BENCHMARK.md                                  # 全栈量化基准、SIL 故障注入压测与二维稳定域分析报告
 ├── LICENSE                                       # MIT 开源许可证
 ├── RELEASE_NOTES_v1.0.0.md                       # V1.0.0 里程碑发布说明
 ├── .github/workflows/ci.yml                      # GitHub Actions 自动化 CI 测试流水线
@@ -260,7 +283,8 @@ ros2-mobile-robot-handbook/
 ├── urdf/
 │   └── smartcar.urdf                             # 1:1 对应 CAD 坐标的 ROS 2 REP-103 整车 URDF
 ├── sim/
-│   └── closed_loop_sim.py                        # 2D 差速闭环物理仿真与 GIF/量化曲线生成脚本
+│   ├── closed_loop_sim.py                        # 2D 差速闭环物理仿真与 GIF/量化曲线生成脚本
+│   └── fault_injection_benchmark.py              # SIL 故障注入、参数漂移与 2D 稳定域压测脚本
 ├── requirements.txt                              # Python 实时运行依赖（离线自检零外部依赖）
 ├── requirements-dev.txt                          # 开发测试依赖
 ├── requirements-hil.txt                          # Pytest SIL 虚拟总线测试依赖（python-can/cantools/pyserial）
@@ -318,9 +342,10 @@ ros2-mobile-robot-handbook/
 │   └── vision_eval.py                            # 视觉流水线评测 harness（合成/真实帧，口径见 tests/data/vision/README.md）
 ├── tests/
 │   ├── run_all_verification.py                   # 一键全量回归测试与硬件/BOM 完整性审计脚本
-│   ├── test_vision_pipeline.py                   # OpenCV 流水线合成帧 pytest（CI vision-tests job）
+│   ├── test_fault_injection_sil.py               # SIL 故障注入、抗毛刺与二维稳定域 pytest（10 用例）
+│   ├── test_vision_pipeline.py                   # OpenCV 流水线合成帧 pytest（43 用例，CI vision-tests job）
 │   ├── data/vision/README.md                     # 真实视觉采集与标注规范
-│   └── hil_protocol/                             # Pytest SIL 虚拟总线测试（python-can / pyserial / C-Python parity）
+│   └── hil_protocol/                             # Pytest SIL 虚拟总线测试（18 测试函数，python-can / pyserial / C-Python parity）
 └── docs/
     ├── 01-hardware-wiring-and-calibration.md     # 自研双面 PCB 载板设计、接线与标定 SOP
     ├── 02-serial-protocol-and-firmware.md        # 自主下位机固件与双向串口校验协议参考

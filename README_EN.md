@@ -9,7 +9,18 @@
 [![CSDN Blog](https://img.shields.io/badge/CSDN-Technical_Blog-FC5531)](https://blog.csdn.net/husshhssh/article/details/172630502)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-**Language / 语言**: [简体中文](./README.md) | **English Developer Guide** | [CSDN Hardware Debugging Blog](https://blog.csdn.net/husshhssh/article/details/172630502)
+**Language / 语言**: [简体中文](./README.md) | **English Developer Guide** | **[Quantitative Benchmarks & SIL Fault Injection (`BENCHMARK.md`)](./BENCHMARK.md)** | [CSDN Hardware Debugging Blog](https://blog.csdn.net/husshhssh/article/details/172630502)
+
+---
+
+## ⚡ 3-Minute Interviewer Highlights
+
+| Engineering Pillar | Reproducible Proof & Hard Metrics | Source / Evidence |
+| :--- | :--- | :--- |
+| **Mechatronics & Hardware** | Self-designed `100×70 mm` 2-layer PCB (**KiCad 8 0-Error / 0-Unconnected DRC** after zone refill, split `PGND/GND` + `0 Ω` star bridge) + **19-part 0-clash 3D assembly (171/171 pairs)** + 3 support-free FDM brackets + ISO A3 `.DXF` + REP-103 `URDF` | [`hardware/`](./hardware/SmartCar_Carrier_V1/) · [`mechanical/`](./mechanical/) · [`urdf/smartcar.urdf`](./urdf/smartcar.urdf) |
+| **Multimodal Control & SIL Stress** | Real `TrackAvoidController @ 20 Hz` on `R_min=0.26 m` chicane: Vision+IR fusion cuts RMSE **`-15.9%` (`8.02→6.74 mm`)** & peak overshoot **`-26.2%`**; **SIL fault-injection benchmark** survives **20% UART drop + 150 ms burst, actuator sat/deadzone, +25% gain/asym drift, 1.5 s vision blackout & combined stress (0 false E-stops)**, maps a **28-cell Latency × Gain envelope (22/28 pass; exposes `v/R_min` brown-out cliff)**, and proves 2-frame sonar spike rejection + sustained `NaN` 3-sample creep / 20-sample stop | [`BENCHMARK.md`](./BENCHMARK.md) · [`sim/fault_injection_benchmark.py`](./sim/fault_injection_benchmark.py) |
+| **V2.0 Embedded & Systems Stack** | **STM32F407 + FreeRTOS + bxCAN DBC** (**58/58 ASan+UBSan C11 assertions** + Cortex-M4F cross-compile) + **Linux char driver (`kfifo`/`poll`/`ioctl`/DTBO)** + **Qt 6 Widgets/OpenGL/OpenCV GCS** | [`firmware/stm32f4_freertos_can/`](./firmware/stm32f4_freertos_can/) · [`linux_driver/`](./linux_driver/smartcar_sensor_drv/) · [`host_qt/smartcar_gcs/`](./host_qt/smartcar_gcs/) |
+| **Automated 10-Job CI Gate** | **71 pytest tests** (`43` OpenCV vision + `18` virtual-bus CAN/UART SIL + `10` SIL fault-injection) + **28 stdlib self-test scenarios & 58-artifact audit** + Arduino/STM32/ROS2/Qt6/Linux `.ko`/KiCad 8 DRC | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) · [`tests/`](./tests/) |
 
 ---
 
@@ -32,6 +43,12 @@ On a tight `R = 0.26 m` chicane (`config/robot_params.yaml` defaults + 50 ms UAR
 ![Closed-Loop Control Benchmark](./docs/assets/pid_vision_closed_loop_benchmark.png)
 
 </details>
+
+### SIL Fault-Injection, Parameter-Drift & 2D Stability-Envelope Benchmark ([`BENCHMARK.md`](./BENCHMARK.md))
+
+Driving the production `TrackAvoidController` directly at 20 Hz ([`sim/fault_injection_benchmark.py`](./sim/fault_injection_benchmark.py)), all 6 realistic fault profiles (20% UART drop + 150 ms burst, `±1.00 rad/s` saturation + deadzone, `+25%` yaw gain + asymmetric pull, 1.5 s vision blackout + adversarial low-confidence offsets, and combined stress) complete the chicane with **0 false E-stops**; severe brown-out saturation (`±0.65 rad/s < v/R_min = 0.96 rad/s`) deterministically triggers the `0.50 s` line-loss fail-safe stop rather than diverging.
+
+![SIL Fault-Injection & Stability Envelope Benchmark](./docs/assets/sil_fault_injection_benchmark.png)
 
 ### Monocular Visual 3D Spatial Mapping (`src/vision_3d_mapper_node.py`)
 

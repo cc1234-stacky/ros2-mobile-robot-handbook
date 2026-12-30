@@ -309,3 +309,19 @@ jobs:
         run: python -m pytest tests/test_vision_pipeline.py -v
       - name: Vision eval harness smoke (synthetic mode)
         run: python tools/vision_eval.py --synthetic
+
+  sil-fault-injection:
+    name: SIL Fault-Injection & Stability-Envelope Pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pytest
+        run: pip install pytest
+      - name: Run zero-dependency SIL fault-injection benchmark assertions
+        run: python3 sim/fault_injection_benchmark.py --verify
+      - name: Run SIL fault-injection pytest suite (10 stress cases)
+        run: python3 -m pytest tests/test_fault_injection_sil.py -v
